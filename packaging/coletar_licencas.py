@@ -115,6 +115,17 @@ Qt -- 72 MB -- e elas sao **LGPL v3**, que e uma obrigacao de aviso de verdade. 
 escrita a mao aqui e melhor do que uma obrigacao perdida por causa de um mapa incompleto."""
 
 
+TEXTOS_QUE_A_RODA_NAO_TRAZ: dict[str, Path] = {
+    "djvu-rs": PACOTE / "assets" / "licencas_de_fora" / "djvu-rs-LICENSE",
+}
+"""A licenca de quem a declara no METADATA e nao poe o arquivo na roda.
+
+A roda `djvu_rs-0.43.0` diz `License: MIT` e nao traz texto nenhum, e a MIT exige que o aviso
+acompanhe a copia. O arquivo veio do repositorio do projeto (github.com/matyushkin/djvu-rs,
+`LICENSE`) em 2026-11-05. As bibliotecas Rust compiladas dentro do `.pyd` estao listadas com a
+licenca de cada uma em `sboms/djvu-py.cyclonedx.json`, dentro do `dist-info`."""
+
+
 @dataclass
 class Entrada:
     """Uma distribuicao e os textos de licenca que ela trouxe."""
@@ -324,6 +335,8 @@ def coletar(bundle: Path | None = None) -> dict[str, Any]:
         )
         pasta = LICENCAS / entrada.distribuicao
         arquivos = _arquivos_de_licenca(dist)
+        if not arquivos and entrada.distribuicao in TEXTOS_QUE_A_RODA_NAO_TRAZ:
+            arquivos = [TEXTOS_QUE_A_RODA_NAO_TRAZ[entrada.distribuicao]]
         if arquivos:
             shutil.rmtree(pasta, ignore_errors=True)
             pasta.mkdir(parents=True, exist_ok=True)

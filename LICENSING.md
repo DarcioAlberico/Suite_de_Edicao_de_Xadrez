@@ -29,6 +29,7 @@ medição confirma a ADR e acrescenta uma dependência mais forte que ela não c
 | PyInstaller | 6.22.2 | GPLv2+ **com exceção de bootloader** | não contamina o app congelado |
 | torch / torchvision | `2.11.0+cu128` **ou** `2.14.0+cpu` — a roda depende da GPU do usuário (§4) | Apache-2.0, BSD-2/3, BSL-1.0, MIT | permissiva |
 | numpy · Pillow · OpenCV · fontTools · platformdirs · python-ulid · tomli-w | — | BSD / MIT / Apache-2.0 / MIT-CMU | permissivas |
+| djvu-rs (2026-11-05) | 0.43.0 | `MIT`; as bibliotecas Rust dentro do `.pyd`, listadas no SBOM da roda, são MIT, Apache-2.0, Zlib, 0BSD, Unlicense, Unicode-3.0, IJG e LLVM-exception | permissiva. A roda não traz o texto da MIT: ele vem de `packaging/assets/licencas_de_fora/` |
 
 > **O achado que a ADR-0009 não previa: PyMuPDF é AGPL, não GPL.**
 > A AGPL acrescenta à GPL a cláusula de uso em rede (§13): quem oferece o programa

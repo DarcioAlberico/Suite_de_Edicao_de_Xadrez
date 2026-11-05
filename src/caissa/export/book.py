@@ -36,6 +36,7 @@ from caissa.ingest.pdf import (
     ImportReport,
     ImportResult,
     PdfImportOptions,
+    book_pdf,
     open_pdf,
 )
 from caissa.ingest.pdf.importer import PdfImporter
@@ -338,12 +339,14 @@ def export_book(
         caissa.ingest.pdf.PdfOpenError: The file is not a usable PDF.
     """
     _check_format(format_name)
-    source = Path(pdf_path)
+    original = Path(pdf_path)
+    source = book_pdf(original)
     with tempfile.TemporaryDirectory(prefix="caissa-export-") as scratch:
         return _export_book(
             source,
             destination,
             format_name,
+            named_after=original,
             pages=pages,
             enable_ocr=enable_ocr,
             import_options=import_options,
@@ -360,6 +363,7 @@ def _export_book(
     destination: Path | str | None,
     format_name: str,
     *,
+    named_after: Path,
     pages: Sequence[int] | str | None,
     enable_ocr: bool | None,
     import_options: PdfImportOptions | None,
@@ -379,10 +383,12 @@ def _export_book(
             indices = tuple(pdf.check_index(int(i)) for i in pages)
         if not indices:
             raise PageRangeError("Nenhuma página selecionada.")
+        # ``named_after`` and not ``source``: the PDF of a ``.djvu`` lives in the program's
+        # data folder, and the book comes out beside the file that was asked for.
         target = (
             Path(destination)
             if destination is not None
-            else default_output_path(source, format_name, indices, page_count)
+            else default_output_path(named_after, format_name, indices, page_count)
         )
 
         def import_progress(done: int, total: int) -> None:

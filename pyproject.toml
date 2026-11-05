@@ -79,6 +79,9 @@ dependencies = [
 # opencv-python-HEADLESS on purpose: the regular `opencv-python` wheel ships its
 # own Qt plugins, which collide with PySide6 at runtime on Windows (ADR-0001).
 vision = [
+    # MuPDF does not read DjVu; the trunk's livro_djvu converts it to PDF with this.
+    # Narrow range: a young project, and 0.43 is what the library was measured against.
+    "djvu-rs>=0.43,<0.44",
     "numpy>=1.26,<3",
     "opencv-python-headless>=4.10,<5",
     "pillow>=10.3,<12",

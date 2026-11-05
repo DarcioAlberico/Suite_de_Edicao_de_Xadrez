@@ -57,16 +57,19 @@ from typing import Any, Final
 from caissa.ingest.pdf.geometry import PageFrame
 
 __all__ = [
+    "DJVU_SUFFIXES",
     "OutlineEntry",
     "PdfDocument",
     "PdfMetadata",
     "PdfOpenError",
+    "book_pdf",
     "open_count",
     "open_pdf",
 ]
 
 LOGGER = logging.getLogger("caissa.ingest.pdf")
 
+DJVU_SUFFIXES: Final = (".djvu", ".djv")
 _WS: Final = re.compile(r"\s+")
 _HASH_CHUNK: Final = 1 << 20
 #: Beyond this many characters a "title" is a pasted abstract, not a title.
@@ -449,8 +452,40 @@ def _validate(doc: Any, name: str) -> None:
         )
 
 
+def book_pdf(source: Path | str) -> Path:
+    """The PDF to work on for ``source``: itself, or the PDF of a ``.djvu``.
+
+    MuPDF does not read DjVu, so a ``.djvu`` becomes a lossless PDF the first time it
+    is opened.  The conversion is the trunk's (``chess_diagram_ocr.livro_djvu``) and
+    not a twin of it: the window converts through it too, and two caches would hold
+    the same book twice at tens of megabytes each.
+
+    Raises:
+        PdfOpenError: the file is damaged or incomplete, or the trunk is out of reach.
+    """
+    path = Path(source)
+    if path.suffix.lower() not in DJVU_SUFFIXES:
+        return path
+    try:
+        from caissa.vision.classify.cvoff import ensure_cvoff_on_path
+
+        ensure_cvoff_on_path()
+        from chess_diagram_ocr.livro_djvu import pdf_de_djvu
+    except (FileNotFoundError, ImportError) as exc:
+        raise PdfOpenError(
+            f"{path.name}: abrir .djvu precisa do tronco (ChessVisionOFF_Puro), que não "
+            f"está ao alcance deste programa: {exc}"
+        ) from exc
+    try:
+        return Path(pdf_de_djvu(path).pdf)
+    except ValueError as exc:
+        raise PdfOpenError(str(exc)) from exc
+
+
 def open_pdf(source: Path | str | bytes) -> PdfDocument:
     """Open ``source`` -- a path or raw bytes -- as an owned :class:`PdfDocument`.
+
+    A ``.djvu`` path opens as its PDF (:func:`book_pdf`).
 
     Raises:
         PdfOpenError: for a missing file, a non-PDF, or an encrypted PDF, each
@@ -467,7 +502,7 @@ def open_pdf(source: Path | str | bytes) -> PdfDocument:
         except Exception as exc:  # MuPDF raises several types for "not a PDF"
             raise PdfOpenError(f"{name} não pôde ser lido como PDF: {exc}") from exc
     else:
-        path = Path(source)
+        path = book_pdf(source)
         name = path.name
         if not path.is_file():
             raise PdfOpenError(f"O arquivo {path} não existe ou não é um arquivo.")
