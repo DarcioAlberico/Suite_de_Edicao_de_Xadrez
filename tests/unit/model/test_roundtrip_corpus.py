@@ -39,7 +39,7 @@ from caissa.core.model.serialize import (
     document_from_payload,
     document_to_payload,
 )
-from conftest import CORPUS_NODES, CORPUS_SEED
+from generators import CORPUS_NODES, CORPUS_SEED
 
 # --------------------------------------------------------------------------- #
 # The ten-thousand-node gate

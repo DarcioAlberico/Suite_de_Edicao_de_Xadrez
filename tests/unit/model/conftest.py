@@ -16,14 +16,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import pytest  # noqa: E402
-from generators import NodeFactory  # noqa: E402
-
-#: Seed for every generated corpus. Printed in assertion messages so a failure
-#: is reproducible from the seed alone.
-CORPUS_SEED = 0xCA155A
-
-#: Node count the F1 acceptance gate demands of the round-trip corpus.
-CORPUS_NODES = 10_000
+from generators import CORPUS_SEED, NodeFactory  # noqa: E402
 
 
 @pytest.fixture(scope="session")
