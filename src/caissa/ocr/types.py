@@ -513,4 +513,4 @@ def rect_iou(
         return 0.0
     inter = (x1 - x0) * (y1 - y0)
     union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / union if union > 0 else 0.0
+    return inter / union
