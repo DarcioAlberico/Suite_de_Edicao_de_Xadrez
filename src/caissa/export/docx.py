@@ -51,6 +51,7 @@ the note markers do not: see ``docs/quality/F8_REPORT.md``.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import zipfile
 from collections.abc import Iterable, Mapping, Sequence
@@ -63,6 +64,7 @@ from xml.etree import ElementTree as ET
 from caissa.core.model import (
     ULID,
     Alignment,
+    Anchor,
     Block,
     Callout,
     CalloutKind,
@@ -86,6 +88,7 @@ from caissa.core.model import (
     LineBreak,
     LineSpacingRule,
     Link,
+    LinkKind,
     ListBlock,
     ListItem,
     ListKind,
@@ -116,6 +119,7 @@ from caissa.core.model import (
     Subscript,
     Superscript,
     Table,
+    TableCell,
     TableOfContents,
     Text,
     TextTransform,
@@ -769,13 +773,20 @@ def _paragraph_body(
 
 
 LIST_ORDERED_NUM_ID = 1
-"""``w:numId`` of the exporter's own ordered-list numbering."""
+"""``w:abstractNumId`` of the exporter's own ordered-list numbering.
+
+Each ordered list gets a ``w:num`` of its own over it; the ``w:num`` with this
+same id is the one files written before that used for every ordered list.
+"""
 
 LIST_BULLET_NUM_ID = 2
 """``w:numId`` of the exporter's own bulleted-list numbering."""
 
 _RESERVED_NUM_IDS: frozenset[int] = frozenset({LIST_ORDERED_NUM_ID, LIST_BULLET_NUM_ID})
-"""The two numberings a ``ListBlock`` uses, which belong to no ``NumberingRef``.
+"""The numberings a ``ListBlock`` uses, which belong to no ``NumberingRef``.
+
+The ``w:num`` each ordered list gets besides these needs no place here: its
+``w:abstractNum`` has no ``w:name``, and without a name there is no reference.
 
 A paragraph inside a list did not ask for numbering: its list did. Reading these
 two ids back as a ``NumberingRef`` would invent an author decision, so the
@@ -797,8 +808,39 @@ class _Numbering:
         """Create an empty registry holding only the two list numberings."""
         self._abstract: dict[str, int] = {}
         self._nums: dict[tuple[str, int | None, int | None], int] = {}
+        self._lists: dict[int, tuple[int, int]] = {}
         self._next_abstract = 3
         self._next_num = 3
+
+    def ordered_list(self, level: int, start: int) -> int:
+        """Allocate the ``w:numId`` of one ordered list.
+
+        Every ``w:num`` over the same ``w:abstractNum`` shares its counters, and
+        what makes a list count from its own start is the ``w:startOverride`` of
+        a ``w:num`` nobody else uses.
+
+        Args:
+            level: The ``w:ilvl`` the list sits at.
+            start: Its first number.
+
+        Returns:
+            The numeric id.
+        """
+        identifier = self._next_num
+        self._next_num += 1
+        self._lists[identifier] = (level, start)
+        return identifier
+
+    def is_list(self, identifier: int) -> bool:
+        """Whether a ``w:numId`` belongs to a ``ListBlock``.
+
+        Args:
+            identifier: The numeric id.
+
+        Returns:
+            ``False`` for the id of a ``NumberingRef``.
+        """
+        return identifier in _RESERVED_NUM_IDS or identifier in self._lists
 
     def reference(self, ref: NumberingRef) -> str:
         """Render the ``w:numPr`` that names one numbering reference.
@@ -870,6 +912,13 @@ class _Numbering:
                 f'<w:num w:numId="{identifier}">'
                 f'<w:abstractNumId w:val="{self._abstract[name]}"/>{override}</w:num>'
             )
+        nums.extend(
+            f'<w:num w:numId="{identifier}">'
+            f'<w:abstractNumId w:val="{LIST_ORDERED_NUM_ID}"/>'
+            f'<w:lvlOverride w:ilvl="{level}">'
+            f'<w:startOverride w:val="{start}"/></w:lvlOverride></w:num>'
+            for identifier, (level, start) in self._lists.items()
+        )
         return "".join(abstracts) + "".join(nums)
 
 
@@ -1177,23 +1226,36 @@ class DocxExporter(Exporter):
         """
         builder = _Body(context, document)
         body = builder.render()
+        # The notes are rendered before the parts that list what they use --
+        # content types, numbering, fonts -- and not in the middle of them.
+        footnotes = builder.footnotes_xml()
+        endnotes = builder.endnotes_xml()
 
         media: list[tuple[str, bytes, str]] = builder.media
-        relationships = builder.relationships
         parts: dict[str, bytes] = {
             "[Content_Types].xml": _content_types(media).encode("utf-8"),
             "_rels/.rels": _root_rels().encode("utf-8"),
             "word/document.xml": _document_xml(body, document, context).encode("utf-8"),
-            "word/_rels/document.xml.rels": _document_rels(relationships).encode("utf-8"),
+            "word/_rels/document.xml.rels": _document_rels(
+                builder.document_relationships
+            ).encode("utf-8"),
             "word/styles.xml": _styles_xml(document, context).encode("utf-8"),
             "word/numbering.xml": _numbering_xml(builder.numbering).encode("utf-8"),
             "word/settings.xml": _settings_xml(context).encode("utf-8"),
             "word/fontTable.xml": _font_table_xml(builder.families).encode("utf-8"),
-            "word/footnotes.xml": builder.footnotes_xml().encode("utf-8"),
-            "word/endnotes.xml": builder.endnotes_xml().encode("utf-8"),
+            "word/footnotes.xml": footnotes.encode("utf-8"),
+            "word/endnotes.xml": endnotes.encode("utf-8"),
             "docProps/core.xml": _core_xml(document).encode("utf-8"),
             "docProps/app.xml": _app_xml(document, context).encode("utf-8"),
         }
+        for part, relationships in (
+            ("footnotes", builder.footnote_relationships),
+            ("endnotes", builder.endnote_relationships),
+        ):
+            if relationships:
+                parts[f"word/_rels/{part}.xml.rels"] = _relationships_xml(
+                    relationships
+                ).encode("utf-8")
         for name, data, _ in media:
             parts[f"word/media/{name}"] = data
 
@@ -1235,7 +1297,12 @@ class _Body:
         self.document = document
         self.diagrams = DiagramRenderer(context)
         self.media: list[tuple[str, bytes, str]] = []
-        self.relationships: list[tuple[str, str, str]] = []
+        # An ``r:id`` is looked up in the ``.rels`` of the part it is written in,
+        # so each story has its own list; ``relationships`` is the current one.
+        self.document_relationships: list[tuple[str, str, str]] = []
+        self.footnote_relationships: list[tuple[str, str, str]] = []
+        self.endnote_relationships: list[tuple[str, str, str]] = []
+        self.relationships = self.document_relationships
         self.families: set[str] = set()
         self.footnotes: list[Footnote] = []
         self.endnotes: list[Endnote] = []
@@ -1245,6 +1312,8 @@ class _Body:
         self._sequence: dict[str, int] = {}
         self._drawing_id = 0
         self.numbering = _Numbering()
+        self._list_level = 0
+        self._anchors: set[str] = set()
         self._movetext_started = False
 
     # -- entry point -------------------------------------------------------
@@ -1257,15 +1326,15 @@ class _Body:
         """
         # The notes are indexed first: ``w:footnoteReference`` has to name the
         # note's number, and a reference usually appears before the note that
-        # answers it.
-        self._collect_notes()
+        # answers it. So does a link, before the anchor it goes to.
+        self._collect_targets()
         self.context.audit_node(self.document)
         parts = [self.block(node) for node in self.document.body]
         parts.append(_section_properties(self.context.options))
         return "\n".join(part for part in parts if part)
 
-    def _collect_notes(self) -> None:
-        """Walk the tree once and index every note, wherever it sits."""
+    def _collect_targets(self) -> None:
+        """Walk the tree once and index every note and anchor, wherever it sits."""
         from caissa.core.model import walk
 
         for _, node in walk(self.document):
@@ -1273,6 +1342,9 @@ class _Body:
                 self.footnotes.append(node)
             elif isinstance(node, Endnote):
                 self.endnotes.append(node)
+            anchor = node.name if isinstance(node, Anchor) else getattr(node, "anchor", None)
+            if anchor:
+                self._anchors.add(anchor)
 
     # -- identity ----------------------------------------------------------
 
@@ -1325,6 +1397,22 @@ class _Body:
             f'<w:bookmarkEnd w:id="{self._bookmark_id}"/>'
         )
 
+    def anchor(self, name: str) -> str:
+        """Write the empty bookmark an internal link points at.
+
+        Args:
+            name: The anchor name, as the document spells it.
+
+        Returns:
+            The bookmark pair.
+        """
+        self._bookmark_id += 1
+        return (
+            f'<w:bookmarkStart w:id="{self._bookmark_id}" '
+            f'w:name="{xml_attr(_anchor_bookmark(name))}"/>'
+            f'<w:bookmarkEnd w:id="{self._bookmark_id}"/>'
+        )
+
     # -- blocks ------------------------------------------------------------
 
     def block(self, node: Block) -> str:
@@ -1353,6 +1441,10 @@ class _Body:
                         original=props.default_run,
                     )
             rendered = str(handler(node))
+            anchor = getattr(node, "anchor", None)
+            if anchor and not isinstance(node, Heading):
+                # A heading writes its own, inside the paragraph.
+                rendered = self.anchor(anchor) + rendered
             if tag_of(node) in _SELF_IDENTIFIED:
                 return rendered
             return self.bookmark(node, rendered)
@@ -1398,14 +1490,7 @@ class _Body:
         if node.numbering_text:
             content += _run(f"{node.numbering_text}\t", node.run_props, self.context)
         content += self.inlines(node.content, node.props.default_run)
-        anchor = ""
-        if node.anchor:
-            self._bookmark_id += 1
-            anchor = (
-                f'<w:bookmarkStart w:id="{self._bookmark_id}" '
-                f'w:name="{xml_attr(node.anchor)}"/>'
-                f'<w:bookmarkEnd w:id="{self._bookmark_id}"/>'
-            )
+        anchor = self.anchor(node.anchor) if node.anchor else ""
         return self._paragraph(props, anchor + content)
 
     def _block_paragraph(self, node: Paragraph) -> str:
@@ -1448,25 +1533,53 @@ class _Body:
         return head + "".join(_force_style(self.block(child), "Callout") for child in node.content)
 
     def _block_list_block(self, node: ListBlock) -> str:
-        numbering = 1 if node.kind is ListKind.ORDERED else 2
-        return "".join(
-            self._list_item(item, numbering, 0) for item in node.items
+        if node.kind is ListKind.DEFINITION:
+            return "".join(self._definition(item) for item in node.items)
+        level = min(self._list_level, 8)
+        number = (
+            self.numbering.ordered_list(level, node.start)
+            if node.kind is ListKind.ORDERED
+            else LIST_BULLET_NUM_ID
         )
+        self._list_level += 1
+        rendered = "".join(self._list_item(item, number, level) for item in node.items)
+        self._list_level -= 1
+        return rendered
 
-    def _list_item(self, item: ListItem, numbering: int, level: int) -> str:
+    def _list_item(self, item: ListItem, number: int, level: int) -> str:
         self.context.count("nodes")
         self.context.audit_node_fields(item)
         reference = (
-            f'<w:numPr><w:ilvl w:val="{min(level, 8)}"/>'
-            f'<w:numId w:val="{numbering}"/></w:numPr>'
+            f'<w:numPr><w:ilvl w:val="{level}"/>'
+            f'<w:numId w:val="{number}"/></w:numPr>'
         )
-        parts: list[str] = []
-        for index, child in enumerate(item.content):
-            rendered = self.block(child)
-            if index == 0 and rendered.startswith("<w:p>"):
-                rendered = _insert_ppr(rendered, reference, "ListParagraph")
-            parts.append(rendered)
-        return self.bookmark(item, "".join(parts))
+        content = self.blocks(item.content)
+        opening = _OPENING_PARAGRAPH.match(content)
+        taken = re.search(r'<w:numId w:val="(\d+)"', opening[0]) if opening else None
+        if opening is None or (taken and self.numbering.is_list(int(taken[1]))):
+            # The item opens with a table, or with a list whose first paragraph
+            # already shows that list's own marker, or with nothing at all. Its
+            # number still counts, so it stands on a line of its own.
+            content = f"<w:p></w:p>{content}"
+            taken = None
+        if taken is None:
+            content = _number_paragraph(content, reference, "ListParagraph")
+        return self.bookmark(item, content)
+
+    def _definition(self, item: ListItem) -> str:
+        """One entry of a definition list: the term, then what it means."""
+        self.context.count("nodes")
+        self.context.audit_node_fields(item)
+        term = ""
+        if item.term:
+            term = self._paragraph(
+                _with_style(ParagraphProps(), "DefinitionTerm"), self.inlines(item.term)
+            )
+        return self.bookmark(
+            item,
+            term
+            + "".join(_force_style(self.block(child), "Definition") for child in item.content),
+        )
 
     def _block_code_block(self, node: CodeBlock) -> str:
         lines = node.text.split("\n")
@@ -1487,49 +1600,51 @@ class _Body:
 
     def _block_table(self, node: Table) -> str:
         rows: list[str] = []
+        # Cells still open from the rows above, by the column they start at:
+        # how many rows each has left, and the cell itself. OOXML writes the
+        # covered part of a tall cell as a cell of its own, where the IR, like
+        # HTML, simply leaves it out.
+        tall: dict[int, tuple[int, TableCell]] = {}
+        widest = 0
         for row in node.rows:
             self.context.count("nodes")
             self.context.audit_node_fields(row)
             cells: list[str] = []
-            for cell in row.cells:
-                self.context.count("nodes")
-                self.context.audit_node_fields(cell)
-                content = self.blocks(cell.content) or "<w:p/>"
-                span = (
-                    f'<w:gridSpan w:val="{cell.col_span}"/>' if cell.col_span > 1 else ""
-                )
-                shade = _hex_colour(cell.shading)
-                shading = (
-                    f'<w:shd w:val="clear" w:color="auto" w:fill="{shade}"/>' if shade else ""
-                )
-                vertical = ""
-                if cell.vertical_alignment is not None:
-                    vertical = (
-                        '<w:vAlign w:val="'
-                        f'{_CELL_VALIGN.get(cell.vertical_alignment.value, "top")}"/>'
-                    )
-                rendered = _in_schema_order(
-                    [
-                        part
-                        for part in (
-                            span,
-                            _border_box("w:tcBorders", cell.borders),
-                            shading,
-                            _margins_element("w:tcMar", cell.padding),
-                            vertical,
+            column = 0
+            below: dict[int, tuple[int, TableCell]] = {}
+            pending = list(row.cells)
+            while pending or any(start >= column for start in tall):
+                if column in tall:
+                    left, cell = tall[column]
+                    cells.append(_table_cell(cell, "<w:p/>", "<w:vMerge/>"))
+                elif pending:
+                    cell = pending.pop(0)
+                    left = cell.row_span
+                    self.context.count("nodes")
+                    self.context.audit_node_fields(cell)
+                    # ``EG_ContentCellContent`` admits ``EG_RunLevelElts``, and a
+                    # bookmark is one: the cell keeps its identity without a
+                    # paragraph having to carry it.
+                    cells.append(
+                        self.bookmark(
+                            cell,
+                            _table_cell(
+                                cell,
+                                self.blocks(cell.content) or "<w:p/>",
+                                '<w:vMerge w:val="restart"/>' if left > 1 else "",
+                            ),
                         )
-                        if part
-                    ],
-                    _TCPR_ORDER,
-                )
-                # ``EG_ContentCellContent`` admits ``EG_RunLevelElts``, and a
-                # bookmark is one: the cell keeps its identity without a
-                # paragraph having to carry it.
-                cells.append(
-                    self.bookmark(
-                        cell, f"<w:tc><w:tcPr>{rendered}</w:tcPr>{content}</w:tc>"
                     )
-                )
+                else:
+                    # A row that ends before a tall cell to its right: the gap
+                    # is written, or the cell below would slide into it.
+                    left, cell = 1, TableCell()
+                    cells.append(_table_cell(cell, "<w:p/>", ""))
+                if left > 1:
+                    below[column] = (left - 1, cell)
+                column += max(1, cell.col_span)
+            tall = below
+            widest = max(widest, column)
             row_properties: list[str] = []
             height = _twips(row.height)
             if height is not None:
@@ -1546,7 +1661,7 @@ class _Body:
                 else ""
             )
             rows.append(self.bookmark(row, f"<w:tr>{trailer}{''.join(cells)}</w:tr>"))
-        columns = node.column_count or max((len(row.cells) for row in node.rows), default=1)
+        columns = max(node.column_count, widest)
         widths = [
             _twips(column.width) if index < len(node.columns) else None
             for index, column in enumerate(node.columns)
@@ -2143,12 +2258,27 @@ class _Body:
         return self._wrapped(node, inherited)
 
     def _inline_link(self, node: Link, inherited: RunProps | None = None) -> str:
-        relationship = f"rIdLnk{len(self.relationships) + 1}"
-        self.relationships.append((relationship, f"{R}/hyperlink", node.target))
+        internal = node.kind is LinkKind.INTERNAL or node.target.startswith("#")
+        name = node.target.removeprefix("#")
+        if internal and name not in self._anchors:
+            self.context.recorder.substituted(
+                prop="link",
+                node=node,
+                path=self.context.path,
+                original=node.target,
+                replacement="texto",
+                detail="O documento nao tem ancora com esse nome.",
+            )
+            return "".join(self._child(child, inherited or RunProps()) for child in node.content)
         body = "".join(
             self._child(child, _merge(inherited, RunProps(style="Hyperlink")))
             for child in node.content
         )
+        if internal:
+            bookmark = xml_attr(_anchor_bookmark(name))
+            return f'<w:hyperlink w:anchor="{bookmark}">{body}</w:hyperlink>'
+        relationship = f"rIdLnk{len(self.relationships) + 1}"
+        self.relationships.append((relationship, f"{R}/hyperlink", node.target))
         return f'<w:hyperlink r:id="{relationship}">{body}</w:hyperlink>'
 
     def _inline_move(self, node: Move, inherited: RunProps | None = None) -> str:
@@ -2173,24 +2303,22 @@ class _Body:
         )
 
     def _inline_note_ref(self, node: NoteRef, inherited: RunProps | None = None) -> str:
-        """A note reference as a real ``w:footnoteReference``."""
-        index = next(
-            (
-                position
-                for position, note in enumerate(self.footnotes, start=1)
-                if note.ref == node.ref
-            ),
-            None,
+        """A note reference as a real ``w:footnoteReference`` or ``w:endnoteReference``."""
+        kinds: tuple[tuple[str, Sequence[Footnote | Endnote]], ...] = (
+            ("footnote", self.footnotes),
+            ("endnote", self.endnotes),
         )
-        if index is None:
-            return _run(
-                node.marker or node.ref,
-                _merge(inherited, RunProps(vertical_align=VerticalAlign.SUPERSCRIPT)),
-                self.context,
-            )
-        return (
-            '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>'
-            f'<w:footnoteReference w:id="{index}"/></w:r>'
+        for tag, notes in kinds:
+            for index, note in enumerate(notes, start=1):
+                if note.ref == node.ref:
+                    return (
+                        f'<w:r><w:rPr><w:rStyle w:val="{tag.capitalize()}Reference"/></w:rPr>'
+                        f'<w:{tag}Reference w:id="{index}"/></w:r>'
+                    )
+        return _run(
+            node.marker or node.ref,
+            _merge(inherited, RunProps(vertical_align=VerticalAlign.SUPERSCRIPT)),
+            self.context,
         )
 
     def _inline_inline_diagram(
@@ -2209,11 +2337,7 @@ class _Body:
         return self._raster_picture(node)
 
     def _inline_anchor(self, node: Any, inherited: RunProps | None = None) -> str:
-        self._bookmark_id += 1
-        return (
-            f'<w:bookmarkStart w:id="{self._bookmark_id}" w:name="{xml_attr(node.name)}"/>'
-            f'<w:bookmarkEnd w:id="{self._bookmark_id}"/>'
-        )
+        return self.anchor(node.name)
 
     def _inline_index_entry(self, node: Any, inherited: RunProps | None = None) -> str:
         """An index entry as an ``XE`` field, which is what Word's index reads."""
@@ -2253,6 +2377,7 @@ class _Body:
         Returns:
             The part, including the two separators Word requires.
         """
+        self.relationships = self.footnote_relationships
         parts = [
             '<w:footnote w:type="separator" w:id="-1"><w:p><w:pPr>'
             '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
@@ -2262,7 +2387,7 @@ class _Body:
             "<w:r><w:continuationSeparator/></w:r></w:p></w:footnote>",
         ]
         for index, note in enumerate(self.footnotes, start=1):
-            body = self.blocks(note.content) or "<w:p/>"
+            body = _with_note_mark(self.blocks(note.content), "footnote")
             body = _force_style(body, "FootnoteText")
             # The note's own identity travels with the note, not with the
             # marker in the story: ``CT_FtnEdn`` is block-level content and
@@ -2278,6 +2403,7 @@ class _Body:
         Returns:
             The part, including the two separators Word requires.
         """
+        self.relationships = self.endnote_relationships
         parts = [
             '<w:endnote w:type="separator" w:id="-1"><w:p>'
             "<w:r><w:separator/></w:r></w:p></w:endnote>",
@@ -2285,11 +2411,66 @@ class _Body:
             "<w:r><w:continuationSeparator/></w:r></w:p></w:endnote>",
         ]
         for index, note in enumerate(self.endnotes, start=1):
-            body = self.blocks(note.content) or "<w:p/>"
+            body = _with_note_mark(self.blocks(note.content), "endnote")
             parts.append(
                 f'<w:endnote w:id="{index}">{self.marker(note)}{body}</w:endnote>'
             )
         return _wrap_part("w:endnotes", "".join(parts))
+
+
+def _with_note_mark(body: str, tag: str) -> str:
+    """Open a note with the number the reader looks for at the foot of the page.
+
+    Word numbers the reference in the story by itself, but prints the number
+    in the note only where ``w:footnoteRef`` says so. The space after it sits
+    in the same run, so the reader drops the two together.
+
+    Args:
+        body: The rendered note content, possibly empty.
+        tag: ``"footnote"`` or ``"endnote"``.
+
+    Returns:
+        The content, its first paragraph opening with the mark.
+    """
+    if _OPENING_PARAGRAPH.match(body) is None:
+        body = f"<w:p></w:p>{body}"
+    mark = (
+        f'<w:r><w:rPr><w:rStyle w:val="{tag.capitalize()}Reference"/></w:rPr>'
+        f'<w:{tag}Ref/><w:t xml:space="preserve"> </w:t></w:r>'
+    )
+    return _OPENING_PARAGRAPH.sub(lambda opening: opening[0] + mark, body, count=1)
+
+
+def _table_cell(cell: TableCell, content: str, merge: str) -> str:
+    """Render one ``w:tc``.
+
+    Args:
+        cell: The cell, for its properties. The covered part of a tall cell
+            repeats them: Word takes the bottom border of a merged area from
+            its last cell.
+        content: The rendered blocks.
+        merge: Its ``w:vMerge``, or an empty string.
+
+    Returns:
+        The element.
+    """
+    shade = _hex_colour(cell.shading)
+    vertical = ""
+    if cell.vertical_alignment is not None:
+        vertical = (
+            '<w:vAlign w:val="'
+            f'{_CELL_VALIGN.get(cell.vertical_alignment.value, "top")}"/>'
+        )
+    properties = [
+        f'<w:gridSpan w:val="{cell.col_span}"/>' if cell.col_span > 1 else "",
+        merge,
+        _border_box("w:tcBorders", cell.borders),
+        f'<w:shd w:val="clear" w:color="auto" w:fill="{shade}"/>' if shade else "",
+        _margins_element("w:tcMar", cell.padding),
+        vertical,
+    ]
+    rendered = _in_schema_order([part for part in properties if part], _TCPR_ORDER)
+    return f"<w:tc><w:tcPr>{rendered}</w:tcPr>{content}</w:tc>"
 
 
 _CALLOUT_LABEL: Mapping[CalloutKind, str] = {
@@ -2402,29 +2583,64 @@ def _run(text: str, props: RunProps | None, context: ExportContext) -> str:
     return f"<w:r>{run_props_to_rpr(props or RunProps(), context)}{body}</w:r>"
 
 
-def _insert_ppr(paragraph: str, extra: str, style: str) -> str:
-    """Insert extra ``w:pPr`` children into a rendered paragraph.
+_OPENING_PARAGRAPH = re.compile(
+    r"\A(?:<w:bookmark(?:Start|End)\b[^>]*/>)*<w:p>(?:<w:pPr>.*?</w:pPr>)?", re.DOTALL
+)
+"""A fragment that opens with a paragraph, up to the end of its properties.
+
+What may come first is a bookmark: an identity opening, a note's marker or an
+anchor. None of them is content, so none of them stops the paragraph from being
+the first thing the reader sees.
+"""
+
+_BEFORE_NUMBERING = re.compile(
+    r"<w:pPr>(?:<w:(?:"
+    + "|".join(_PPR_ORDER[: _PPR_ORDER.index("numPr")])
+    + r")\b[^>]*/>)*"
+)
+"""The ``w:pPr`` children ``CT_PPr`` puts before ``w:numPr``."""
+
+
+def _number_paragraph(content: str, reference: str, style: str) -> str:
+    """Give the opening paragraph of a fragment its place in a list.
 
     Args:
-        paragraph: The rendered ``w:p``.
-        extra: The children to insert.
+        content: The fragment, which opens with a paragraph.
+        reference: The ``w:numPr``.
         style: Style to apply when the paragraph names none.
 
     Returns:
-        The paragraph.
+        The fragment.
     """
-    if "<w:numPr>" in paragraph and "<w:numPr>" in extra:
-        # The paragraph already names a numbering of its own; a second
-        # ``w:numPr`` is a schema violation and Word refuses the file.
-        extra = ""
-    if paragraph.startswith("<w:p><w:pPr>"):
-        head = "<w:p><w:pPr>"
-        if '<w:pStyle' not in paragraph:
-            extra = f'<w:pStyle w:val="{style}"/>' + extra
-        return head + extra + paragraph[len(head) :]
-    return (
-        f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{extra}</w:pPr>' + paragraph[len("<w:p>") :]
-    )
+
+    def numbered(opening: re.Match[str]) -> str:
+        head = opening[0]
+        if head.endswith("<w:p>"):
+            head += "<w:pPr></w:pPr>"
+        if "<w:pStyle" not in head:
+            head = head.replace("<w:pPr>", f'<w:pPr><w:pStyle w:val="{style}"/>')
+        return _BEFORE_NUMBERING.sub(lambda before: before[0] + reference, head, count=1)
+
+    return _OPENING_PARAGRAPH.sub(numbered, content, count=1)
+
+
+def _anchor_bookmark(name: str) -> str:
+    """Name the bookmark an anchor becomes.
+
+    Word takes at most forty characters. A longer anchor keeps its beginning,
+    for whoever reads the list of bookmarks, and ends in a digest of the whole
+    name, so that two chapters which start alike stay two places.
+
+    Args:
+        name: The anchor name.
+
+    Returns:
+        The bookmark name, the same for the anchor and for every link to it.
+    """
+    if len(name) <= _MAX_BOOKMARK:
+        return name
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    return f"{name[: _MAX_BOOKMARK - 9]}_{digest}"
 
 
 def _force_style(rendered: str, style: str) -> str:
@@ -2726,10 +2942,11 @@ _BUILTIN_STYLES: tuple[tuple[str, str, str, str], ...] = (
     ("QuoteAttribution", "Atribuicao", "Quote", '<w:jc w:val="right"/>'),
     ("Callout", "Destaque", "Normal", '<w:ind w:left="284"/>'),
     ("Code", "Codigo", "Normal", ""),
-    ("Diagram", "Diagrama", "Normal", '<w:jc w:val="center"/><w:keepNext/>'),
+    ("Diagram", "Diagrama", "Normal", '<w:keepNext/><w:jc w:val="center"/>'),
     ("GameScore", "Partida", "Normal", ""),
     ("GroupTitle", "Titulo de grupo", "Normal", '<w:keepNext/>'),
     ("ListParagraph", "Paragrafo de lista", "Normal", '<w:contextualSpacing/>'),
+    ("Definition", "Definicao", "Normal", '<w:ind w:left="567"/>'),
     ("FootnoteText", "Texto de nota", "Normal", ""),
     ("TOCHeading", "Titulo do sumario", "Heading1", ""),
     ("TOC1", "Sumario 1", "Normal", ""),
@@ -2768,15 +2985,17 @@ def _styles_xml(document: Document, context: ExportContext) -> str:
         seen.add(name)
         parts.append(_style_element(name, display, based_on, extra, "", default=name == "Normal"))
     parts.append(
-        _style_element(
-            "FootnoteReference",
-            "Referencia de nota",
-            "",
-            "",
-            '<w:vertAlign w:val="superscript"/>',
-            kind="character",
-        )
+        _style_element("DefinitionTerm", "Termo", "Normal", "<w:keepNext/>", "<w:b/>")
     )
+    for name, display in (
+        ("FootnoteReference", "Referencia de nota"),
+        ("EndnoteReference", "Referencia de nota de fim"),
+    ):
+        parts.append(
+            _style_element(
+                name, display, "", "", '<w:vertAlign w:val="superscript"/>', kind="character"
+            )
+        )
     parts.append(
         _style_element(
             "Hyperlink",
@@ -2787,7 +3006,7 @@ def _styles_xml(document: Document, context: ExportContext) -> str:
             kind="character",
         )
     )
-    seen.update({"FootnoteReference", "Hyperlink"})
+    seen.update({"DefinitionTerm", "FootnoteReference", "EndnoteReference", "Hyperlink"})
     parts.append(
         '<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/>'
         "<w:tblPr><w:tblBorders>"
@@ -2809,7 +3028,7 @@ def _styles_xml(document: Document, context: ExportContext) -> str:
                 style.name,
                 style.display_name or style.name,
                 style.based_on or "Normal",
-                "".join(_paragraph_body(style.paragraph)),
+                _in_schema_order(_paragraph_body(style.paragraph), _PPR_ORDER),
                 run_props_to_rpr(style.run, context).removeprefix("<w:rPr>").removesuffix(
                     "</w:rPr>"
                 ),
@@ -3054,18 +3273,27 @@ def _document_rels(extra: Sequence[tuple[str, str, str]]) -> str:
         The part.
     """
     fixed = [
-        ("rIdStyles", f"{R}/styles", "styles.xml", ""),
-        ("rIdNumbering", f"{R}/numbering", "numbering.xml", ""),
-        ("rIdSettings", f"{R}/settings", "settings.xml", ""),
-        ("rIdFonts", f"{R}/fontTable", "fontTable.xml", ""),
-        ("rIdFootnotes", f"{R}/footnotes", "footnotes.xml", ""),
-        ("rIdEndnotes", f"{R}/endnotes", "endnotes.xml", ""),
+        ("rIdStyles", f"{R}/styles", "styles.xml"),
+        ("rIdNumbering", f"{R}/numbering", "numbering.xml"),
+        ("rIdSettings", f"{R}/settings", "settings.xml"),
+        ("rIdFonts", f"{R}/fontTable", "fontTable.xml"),
+        ("rIdFootnotes", f"{R}/footnotes", "footnotes.xml"),
+        ("rIdEndnotes", f"{R}/endnotes", "endnotes.xml"),
     ]
-    parts = [
-        f'<Relationship Id="{identifier}" Type="{kind}" Target="{target}"{mode}/>'
-        for identifier, kind, target, mode in fixed
-    ]
-    for identifier, kind, target in extra:
+    return _relationships_xml([*fixed, *extra])
+
+
+def _relationships_xml(entries: Sequence[tuple[str, str, str]]) -> str:
+    """Render the ``.rels`` of one part.
+
+    Args:
+        entries: Its ``(id, type, target)`` triples.
+
+    Returns:
+        The part.
+    """
+    parts: list[str] = []
+    for identifier, kind, target in entries:
         mode = ' TargetMode="External"' if kind.endswith("/hyperlink") else ""
         parts.append(
             f'<Relationship Id="{identifier}" Type="{kind}" '
@@ -3166,7 +3394,7 @@ class _ReadState:
     numbering: Mapping[int, str]
     starts: Mapping[int, int]
     targets: Mapping[str, str] = field(default_factory=dict)
-    """``r:id`` to the part it points at, from ``word/_rels/document.xml.rels``:
+    """``r:id`` to the part it points at, from the ``.rels`` of the part being read:
     what tells a picture of a diagram (``media/diagramaN.emf``) from an image."""
 
 
@@ -3204,6 +3432,8 @@ def read_docx(path: Path | str) -> Document:
             footnotes_part = part("word/footnotes.xml")
             endnotes_part = part("word/endnotes.xml")
             rels_part = part("word/_rels/document.xml.rels")
+            footnote_rels = part("word/_rels/footnotes.xml.rels")
+            endnote_rels = part("word/_rels/endnotes.xml.rels")
     except (KeyError, zipfile.BadZipFile) as error:
         raise ValueError(f"Nao e um DOCX legivel: {error}") from error
 
@@ -3218,7 +3448,9 @@ def read_docx(path: Path | str) -> Document:
     if body is not None:
         _collect(body, read, identity, state)
     own = _read_document_id(settings_part)
+    state.targets = _read_targets(footnote_rels)
     notes = _read_notes(footnotes_part, "footnote", state)
+    state.targets = _read_targets(endnote_rels)
     notes.extend(_read_notes(endnotes_part, "endnote", state))
     document = Document(
         metadata=_metadata_from_core(core), body=tuple(_place_notes(read, notes))
@@ -3249,7 +3481,7 @@ def _read_document_id(part: str) -> str:
 
 
 def _read_targets(part: str) -> Mapping[str, str]:
-    """Read ``r:id`` to target out of the main part's relationships."""
+    """Read ``r:id`` to target out of the relationships of one part."""
     if not part:
         return {}
     namespace = "{http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -3463,9 +3695,18 @@ def _is_packaging_paragraph(element: ET.Element) -> bool:
 
     Returns:
         ``True`` for a paragraph with no identity, no properties and nothing in
-        it -- which is the empty paragraph a table has to be followed by.
+        it -- which is the empty paragraph a table has to be followed by -- and
+        for the one that holds nothing but the number of a note.
     """
-    return not list(element)
+    content = [child for child in element if child.tag != f"{{{W}}}pPr"]
+    return not list(element) or (
+        bool(content) and all(_is_note_mark(child) for child in content)
+    )
+
+
+def _is_note_mark(run: ET.Element) -> bool:
+    """Whether a run is the number a note opens with, which Word computes."""
+    return any(run.find(f"{{{W}}}{tag}Ref") is not None for tag in ("footnote", "endnote"))
 
 
 def _apply_identity(node: Any, pending: Sequence[str]) -> Any:
@@ -3758,9 +3999,12 @@ def _lone_drawing(element: ET.Element) -> ET.Element | None:
 
     That is how the writer lays an :class:`ImageBlock` or a :class:`Diagram`
     down: one run, one drawing, no text -- in the Diagram style, which the
-    paragraph keeps as its only other content.
+    paragraph keeps as its only other content. When it opens a note, the number
+    of the note comes before it.
     """
-    runs = [child for child in element if child.tag == f"{{{W}}}r"]
+    runs = [
+        child for child in element if child.tag == f"{{{W}}}r" and not _is_note_mark(child)
+    ]
     if len(runs) != 1:
         return None
     run = runs[0]
@@ -3926,8 +4170,10 @@ def _read_run(element: ET.Element, state: _ReadState | None = None) -> Inline | 
     Returns:
         A :class:`~caissa.core.model.inline.Text`, an
         :class:`~caissa.core.model.inline.ImageInline` for a run that carries
-        an image, or ``None`` when the run carries no text.
+        an image, or ``None`` when the run carries no text of the author's.
     """
+    if _is_note_mark(element):
+        return None
     if element.find(f"{{{W}}}br") is not None and element.find(f"{{{W}}}t") is None:
         return LineBreak()
     drawing = element.find(f"{{{W}}}drawing")
@@ -4151,6 +4397,7 @@ def _read_table(element: ET.Element, state: _ReadState) -> Table:
     """
     from caissa.core.model import TableColumn, TableRow
 
+    spans = _read_row_spans(element)
     rows: list[TableRow] = []
     pending: list[str] = []
     ranges: dict[int, str] = {}
@@ -4167,7 +4414,7 @@ def _read_table(element: ET.Element, state: _ReadState) -> Table:
             if value and value in pending:
                 pending.remove(value)
         elif tag == "tr":
-            rows.append(_apply_identity(_read_row(child, state), pending))
+            rows.append(_apply_identity(_read_row(child, state, spans), pending))
             pending = []
     grid = [
         Measure(value=float(column.get(f"{{{W}}}w") or "0"), unit=LengthUnit.TWIP)
@@ -4215,16 +4462,48 @@ def _read_table(element: ET.Element, state: _ReadState) -> Table:
     )
 
 
-def _read_row(element: ET.Element, state: _ReadState) -> Any:
+def _read_row_spans(table: ET.Element) -> dict[ET.Element, int]:
+    """Count the rows every vertically merged cell covers.
+
+    Args:
+        table: The table element.
+
+    Returns:
+        The ``w:tc`` that opens each merge to the rows it covers, and every
+        cell it covers to zero.
+    """
+    spans: dict[ET.Element, int] = {}
+    owners: dict[int, ET.Element] = {}
+    for row in table.findall(f"{{{W}}}tr"):
+        column = 0
+        for cell in row.findall(f"{{{W}}}tc"):
+            merge = cell.find(f"{{{W}}}tcPr/{{{W}}}vMerge")
+            if merge is None:
+                owners.pop(column, None)
+            elif merge.get(f"{{{W}}}val") == "restart":
+                owners[column] = cell
+                spans[cell] = 1
+            elif column in owners:
+                spans[owners[column]] += 1
+                spans[cell] = 0
+            grid = cell.find(f"{{{W}}}tcPr/{{{W}}}gridSpan")
+            column += int(grid.get(f"{{{W}}}val") or 1) if grid is not None else 1
+    return spans
+
+
+def _read_row(element: ET.Element, state: _ReadState, spans: Mapping[ET.Element, int]) -> Any:
     """Rebuild one ``w:tr``.
 
     Args:
         element: The row element.
         state: The reader state.
+        spans: What :func:`_read_row_spans` counted.
 
     Returns:
         The row.
     """
+    from dataclasses import replace
+
     from caissa.core.model import TableRow
 
     cells: list[Any] = []
@@ -4242,8 +4521,9 @@ def _read_row(element: ET.Element, state: _ReadState) -> Any:
             value = ranges.pop(int(child.get(f"{{{W}}}id") or 0), "")
             if value and value in pending:
                 pending.remove(value)
-        elif tag == "tc":
-            cells.append(_apply_identity(_read_cell(child, state), pending))
+        elif tag == "tc" and spans.get(child) != 0:
+            cell = replace(_read_cell(child, state), row_span=spans.get(child, 1))
+            cells.append(_apply_identity(cell, pending))
             pending = []
     header = element.find(f"{{{W}}}trPr/{{{W}}}tblHeader") is not None
     height = element.find(f"{{{W}}}trPr/{{{W}}}trHeight")
@@ -4270,7 +4550,7 @@ def _read_cell(element: ET.Element, state: _ReadState) -> Any:
     Returns:
         The cell.
     """
-    from caissa.core.model import TableCell, VerticalCellAlignment
+    from caissa.core.model import VerticalCellAlignment
 
     read: list[Any] = []
     _collect(element, read, {}, state)
