@@ -348,3 +348,11 @@ def test_empty_text_is_returned_untouched():
     runtime = FakeRuntime([json.dumps({"translation": "should not be used"})])
     assert translate_notation_prose("", "pt", "en", runtime=runtime) == ""
     assert runtime.requests == []
+
+
+def test_a_year_after_a_word_ending_in_no_is_not_a_diagram_number():
+    """The ``no`` of «Milano 1975» is not «No. 1975»."""
+    for caption in ("Torneio de Milano 1975, mate em 2", "Casino 1902: White to move, mate in 2"):
+        result = extract_stipulation(caption, allow_llm=False)
+        assert result is not None
+        assert result.diagram_number is None

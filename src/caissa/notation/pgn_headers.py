@@ -99,7 +99,7 @@ def validate_headers(
                 Issue(
                     severity="warning",
                     code=INVALID_DATE,
-                    message=f"Data '{raw_date}' não esta no formato PGN; será exportada como '{normalized}'.",
+                    message=f"Data '{raw_date}' não está no formato PGN; será exportada como '{normalized}'.",
                     raw_start=start,
                     raw_end=end,
                     raw_text=raw_date,

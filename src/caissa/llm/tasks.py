@@ -350,7 +350,7 @@ _WHITE_RE: Final = re.compile(r"(?i)\b(?:brancas|white|wei(?:ss|ß)|blancas|blan
 _BLACK_RE: Final = re.compile(r"(?i)\b(?:pretas|negras|black|schwarz|noirs|nero|чёрные|черные)\b")
 _NUMBER_RE: Final = re.compile(
     r"""(?ix)
-    (?:
+    (?<!\w)(?:
         diagram(?:a|me)?|abb(?:ildung)?|stellung
       | posi[cç][aã]o|posici[oó]n|position|posizione
       | exerc[ií]cio|exercise|[uú]bung|problema|problem|no\.?|n[.º°]|\#

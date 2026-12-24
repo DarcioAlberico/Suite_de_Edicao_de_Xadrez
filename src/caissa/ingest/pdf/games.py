@@ -102,11 +102,16 @@ def _is_movetext(block: Any) -> bool:
 
 
 def _usable_fen(diagram: Diagram) -> str | None:
-    """The diagram's position, when it was actually read (not the empty placeholder)."""
+    """The diagram's position, when somebody read it (not the empty placeholder).
+
+    Somebody is the machine or the reviewer: a board the machine only located and a person
+    filled in has no ``recognition.fen`` and is the surest anchor of all.
+    """
     fen = (diagram.fen or "").strip()
     if not fen or fen.split()[0] == EMPTY_BOARD:
         return None
-    if not diagram.recognition.fen:
+    by_hand = diagram.provenance is not None and diagram.provenance.verified_by_human
+    if not diagram.recognition.fen and not by_hand:
         return None
     return fen
 
