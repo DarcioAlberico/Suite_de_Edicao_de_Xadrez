@@ -36,12 +36,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from caissa.ui.audit.capture import _preparar
 from caissa.ui.audit.percurso import (
     TRONCO,
     Acao,
     _esperar,
     _paginas,
-    _preparar,
     linhas_da_medicao,
 )
 
