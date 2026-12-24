@@ -380,9 +380,21 @@ def _board_notes(diagrams: Sequence[DiagramLabel], dropped: Sequence[str]) -> li
 def recognise_rect(
     service: Any, page: PageLabels, rect: RectT, *, kind: str = "paragraph", lang: str = ""
 ) -> RegionLabel:
-    """OCR a rectangle the reviewer drew and return it as a new region."""
+    """OCR a rectangle the reviewer drew and return it as a new region.
+
+    The rectangle is cut to the page first: the raster is, and the lines are
+    placed from its corner.
+    """
     x0, y0, x1, y1 = rect
-    rect = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    width, height = page_size(page.pdf_path, page.page_index)
+    rect = (
+        max(0.0, min(x0, x1)),
+        max(0.0, min(y0, y1)),
+        min(width, max(x0, x1)),
+        min(height, max(y0, y1)),
+    )
+    if rect[0] >= rect[2] or rect[1] >= rect[3]:
+        raise ValueError("A região desenhada está fora da página.")
     gray = render_gray(page.pdf_path, page.page_index, page.dpi, clip=rect)
     recognition = service.recognize_image(
         gray, dpi=float(page.dpi), lang=lang or page.lang, page_index=page.page_index

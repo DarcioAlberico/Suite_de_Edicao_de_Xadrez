@@ -86,8 +86,10 @@ from caissa.ocr.labeling.export import (
 )
 from caissa.ocr.labeling.helpers import (
     STATUS_COLOR,
+    decimal_number,
     default_project_dir,
     fen_problem,
+    review_work,
     status_pt,
 )
 from caissa.ocr.labeling.measure import BookMeasure, measure_book
@@ -474,13 +476,13 @@ class PainelDeRotulagem(QWidget):
         self._montar()
         self._atalhos()
         if pdf_inicial is not None:
-            self.project.add_document(pdf_inicial)
+            inicial = self.project.add_document(pdf_inicial)
             self.project.save()
             self.doc_box.clear()
             self.doc_box.addItems(sorted(self.project.documents))
         docs = sorted(self.project.documents)
         if pdf_inicial is not None:
-            self._select_document(pdf_inicial.stem)
+            self._select_document(inicial)
         elif docs:
             self._select_document(docs[0])
         self._refresh_status()
@@ -805,8 +807,9 @@ class PainelDeRotulagem(QWidget):
         label decided on it saves the project, and the book with it.
         """
         caminho = Path(pdf)
-        novo = caminho.stem not in self.project.documents
+        antes = set(self.project.documents)
         book = self.project.add_document(caminho)
+        novo = book not in antes
         if gravar:
             self.project.save()
         if novo or self.doc_box.count() != len(self.project.documents):
@@ -843,6 +846,8 @@ class PainelDeRotulagem(QWidget):
             QMessageBox.critical(
                 self, "PDF", f"Não foi possível abrir {self.project.documents[book]}:\n{exc}"
             )
+            self._fechar_o_livro()
+            self._set_status(f"Não foi possível abrir «{book}».")
             return
         self.page_spin.setRange(0, max(0, total - 1))
         self.page_total.setText(f"/ {total - 1}")
@@ -852,6 +857,21 @@ class PainelDeRotulagem(QWidget):
         self._refresh_book()
         labelled = self.project.pages_of(book)
         self.go_page(labelled[0].page_index if labelled else 0)
+
+    def _fechar_o_livro(self) -> None:
+        """Nenhum livro aberto: virar a página ou reconhecer não vai a um PDF que não abre."""
+        self._flush_timer()
+        self.document = None
+        self.page = None
+        self.current = None
+        self.selected_region = None
+        self.book = None
+        self.service = None
+        self.page_spin.setRange(0, 0)
+        self.page_total.setText("/ 0")
+        self.visor.mostrar_pagina(None, PAGE_DPI)
+        self._fill_table()
+        self._show_line(None)
 
     def go_page(self, index: int) -> None:
         if self.document is None:
@@ -895,6 +915,7 @@ class PainelDeRotulagem(QWidget):
             self.project.set_language(book, lang)
         self._set_status(f"Reconhecendo página {index} a {dpi} DPI ({lang})…")
         service = self._service()
+        trabalho = review_work(self.project.page(book, index))
 
         def done(kind: str, payload: Any) -> None:
             if kind == "error":
@@ -902,6 +923,17 @@ class PainelDeRotulagem(QWidget):
                 self._refresh_status()
                 return
             page: PageLabels = payload
+            if review_work(self.project.page(book, index)) != trabalho and (
+                QMessageBox.question(
+                    self,
+                    "Reconhecer de novo",
+                    f"A página {index} recebeu alterações enquanto era reconhecida. "
+                    "Substituir pela leitura nova descarta todas. Substituir?",
+                )
+                != QMessageBox.StandardButton.Yes
+            ):
+                self._set_status(f"Leitura nova descartada; a página {index} ficou como estava.")
+                return
             self.project.put_page(page)
             self.project.save()
             if self.page_index == page.page_index and self.document == page.document:
@@ -960,13 +992,19 @@ class PainelDeRotulagem(QWidget):
             region: RegionLabel = payload
             page.regions.append(region)
             self.project.save()
+            if page is not self.page:
+                self._set_status(
+                    f"Região acrescentada à página {page.page_index} de «{page.document}»."
+                )
+                return
             self._draw_boxes()
             self._fill_table()
             if region.lines:
                 self._select_line(region, region.lines[0])
             self._refresh_status()
 
-        self.fila.run(lambda: recognise_rect(service, page, rect, lang=lang), done)
+        if not self.fila.run(lambda: recognise_rect(service, page, rect, lang=lang), done):
+            self._set_status("Aguarde: há uma tarefa em andamento.")
 
     # -- page view ---------------------------------------------------------- #
 
@@ -1445,7 +1483,8 @@ class PainelDeRotulagem(QWidget):
             )
             self._refresh_status()
 
-        self.fila.run(lambda: write_ground_truth(self.project, out), done)
+        if not self.fila.run(lambda: write_ground_truth(self.project, out), done):
+            self._set_status("Aguarde: há uma tarefa em andamento.")
 
     def export_manifest(self) -> None:
         self.save()
@@ -1655,6 +1694,7 @@ class DialogoDaFila(QDialog):
         super().__init__(painel)
         self.painel = painel
         self.values = values
+        self.documento = ranking.document
         self.setWindowTitle("Próxima que vale")
         raiz = QVBoxLayout(self)
         raiz.addWidget(QLabel(ranking.heading_pt(), self))
@@ -1688,6 +1728,10 @@ class DialogoDaFila(QDialog):
     def abrir(self) -> None:
         value = self.selecionada()
         if value is None:
+            return
+        if self.painel.document != self.documento:
+            self.painel._set_status(f"A fila era de «{self.documento}»; o livro aberto mudou.")
+            self.close()
             return
         self.painel.go_page(value.page_index)
         self.painel._set_status(f"Fila: {value.describe_pt()}")
@@ -1901,12 +1945,19 @@ class DialogoDeTreino(QDialog):
             base_model=Path(self.base_edit.text()) if self.base_edit.text().strip() else None,
             model_name=self.name_edit.text().strip(),
             max_iterations=int(self.iterations.value()),
-            learning_rate=float(self.rate.text() or "0.001"),
+            learning_rate=decimal_number(self.rate.text(), 0.001),
             extend_charset=self.extend.isChecked(),
             documents=(self.document,) if for_book and self.document else (),
             negatives=int(self.negatives.value()),
             oversample_rare=float(self.oversample.value()),
         )
+
+    def _config_ou_aviso(self) -> FineTuneConfig | None:
+        try:
+            return self._config()
+        except ValueError:
+            self._append(f"Taxa de aprendizado inválida: «{self.rate.text()}».")
+            return None
 
     def _append(self, text: str) -> None:
         self.log.appendPlainText(text)
@@ -1942,7 +1993,9 @@ class DialogoDeTreino(QDialog):
                 "(menu Exportar)."
             )
             return
-        config = self._config()
+        config = self._config_ou_aviso()
+        if config is None:
+            return
 
         def work() -> None:
             try:
@@ -1962,7 +2015,9 @@ class DialogoDeTreino(QDialog):
         if not (gt_dir / "index.jsonl").is_file():
             self._append("Exporte a verdade para treino primeiro (menu Exportar).")
             return
-        config = self._config()
+        config = self._config_ou_aviso()
+        if config is None:
+            return
         self.train_button.setEnabled(False)
         self.progress.setRange(0, config.max_iterations)
         self.progress.setValue(0)

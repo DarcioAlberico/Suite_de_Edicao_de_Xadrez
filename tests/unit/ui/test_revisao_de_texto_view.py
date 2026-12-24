@@ -673,3 +673,71 @@ def test_a_double_click_on_a_deciding_button_decides_one_item(app, pdf, tmp_path
     monkeypatch.setattr(revisao_de_texto, "um_clique_por_vez", lambda _dono, *_botoes: None)
     assert duplo_clique_em_manter(tmp_path / "sabotado") == 2, (
         "sabotaged: the next item decided too")
+
+
+# --------------------------------------------------------------------------- #
+# A book switched under the tab, a PDF that does not open, «Pular»
+# --------------------------------------------------------------------------- #
+
+
+def test_an_import_that_ends_after_the_book_changed_does_not_reach_the_new_book(
+        app, pdf, tmp_path, monkeypatch):
+    import shutil
+    import threading
+    import time
+
+    from caissa.ui.views import revisao_de_texto as vista
+
+    outro = tmp_path / "Livro Y.pdf"
+    shutil.copy(pdf, outro)
+    solta = threading.Event()
+
+    def importar(_path, _opcoes):
+        solta.wait(20)
+        return SimpleNamespace(report=_report())
+
+    monkeypatch.setattr(vista, "import_pdf", importar)
+    painel = vista.PainelDeRevisaoDeTexto(
+        revisor="ana", pdf_inicial=pdf, cega=blind_guard(()), pasta=tmp_path / "proj"
+    )
+    assert painel.importar()
+    painel.abrir(outro, page_count=3)  # what the window does when another book opens
+    solta.set()
+    limite = time.monotonic() + 20
+    while painel.importador.rodando and time.monotonic() < limite:
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+    assert painel.queue is None, "Livro X's doubts are not Livro Y's queue"
+    assert painel.table.rowCount() == 0
+    assert "Livro X.pdf" in painel.status.text()
+    assert "descartada" in painel.status.text()
+    assert not (tmp_path / "proj" / "revisao" / "Livro Y.json").exists()
+    painel.close()
+
+
+def test_a_pdf_that_does_not_open_leaves_the_book_that_was_open(app, pdf, tmp_path):
+    quebrado = tmp_path / "Quebrado.pdf"
+    quebrado.write_bytes(b"isto nao e um pdf")
+    painel = _panel(app, pdf, tmp_path)
+    painel.abrir(quebrado)
+    assert "Não abriu Quebrado.pdf" in painel.status.text()
+    assert painel.decide(Action.KEEP_IMAGE)
+    gravados = sorted(p.name for p in (tmp_path / "proj" / "revisao").iterdir())
+    assert gravados == ["Livro X.fila.json", "Livro X.json"]
+    painel.close()
+
+
+def test_skip_moves_on_to_the_next_pending_item_and_wraps(app, pdf, tmp_path):
+    painel = _panel(app, pdf, tmp_path)
+    vistos = [painel.current.key]
+    for _ in range(3):
+        painel.acoes["Pular"].click()
+        app.processEvents()
+        vistos.append(painel.current.key)
+    assert len(set(vistos[:3])) == 3, "«Pular» walks the three doubts"
+    assert vistos[3] == vistos[0], "and comes round to the first"
+    painel.acoes["Pular"].click()
+    assert painel.decide(Action.KEEP_IMAGE)  # deciding the second one
+    assert painel.current.key == vistos[2], "moves on, not back to the skipped one"
+    painel.close()

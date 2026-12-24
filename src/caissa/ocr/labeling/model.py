@@ -13,6 +13,7 @@ would point at the wrong place the moment the page is re-rendered.
 
 from __future__ import annotations
 
+import filecmp
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -60,6 +61,10 @@ def _rect(values: Any) -> RectT:
 
 def page_key(document: str, page_index: int) -> str:
     return f"{document}:p{page_index}"
+
+
+def _same_file(known: Path, path: Path) -> bool:
+    return known == path or (known.is_file() and path.is_file() and known.samefile(path))
 
 
 def item_id_for(book: str, page_index: int, rect: RectT) -> str:
@@ -445,9 +450,32 @@ class LabelProject:
     # -- documents --------------------------------------------------------- #
 
     def add_document(self, pdf_path: Path | str) -> str:
+        """The key of ``pdf_path`` in this project, adding the book when it is new.
+
+        The key is the file's name.  Another PDF of the same name gets
+        ``(2) name``; a file that was moved, or a copy with the same bytes,
+        keeps the key and its labels.
+        """
         path = Path(pdf_path)
-        book = path.stem
+        book = next(
+            (key for key, known in self.documents.items() if _same_file(Path(known), path)), None
+        )
+        if book is None:
+            book, moved, n = path.stem, None, 1
+            while book in self.documents:
+                known = Path(self.documents[book])
+                if not known.is_file():
+                    moved = moved or book
+                elif path.is_file() and filecmp.cmp(known, path, shallow=False):
+                    break
+                n += 1
+                # A prefix, not a suffix: ``item_id_for`` cuts the name at 24 characters.
+                book = f"({n}) {path.stem}"
+            else:
+                book = moved or book
         self.documents[book] = str(path)
+        for page in self.pages_of(book):
+            page.pdf_path = str(path)
         return book
 
     def pdf_for(self, document: str) -> Path:

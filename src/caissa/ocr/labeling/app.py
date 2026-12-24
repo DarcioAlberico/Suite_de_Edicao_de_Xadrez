@@ -58,9 +58,11 @@ from caissa.ocr.labeling.export import (
 from caissa.ocr.labeling.helpers import (
     FIGURINE_KEYS,
     STATUS_COLOR,
+    decimal_number,
     default_project_dir,
     fen_problem,
     letters_to_figurines,
+    review_work,
     status_pt,
 )
 from caissa.ocr.labeling.measure import BookMeasure, measure_book
@@ -528,6 +530,7 @@ class LabelWindow:
             self.project.set_language(book, lang)
         self._set_status(f"Reconhecendo página {index} a {dpi} DPI ({lang})…")
         service = self._service()
+        trabalho = review_work(self.project.page(book, index))
 
         def work() -> PageLabels:
             return label_page(service, pdf, book, index, dpi=dpi, lang=lang)
@@ -538,6 +541,13 @@ class LabelWindow:
                 self._refresh_status()
                 return
             page: PageLabels = payload
+            if review_work(self.project.page(book, index)) != trabalho and not messagebox.askyesno(
+                "Reconhecer de novo",
+                f"A página {index} recebeu alterações enquanto era reconhecida. "
+                "Substituir pela leitura nova descarta todas. Substituir?",
+            ):
+                self._set_status(f"Leitura nova descartada; a página {index} ficou como estava.")
+                return
             self.project.put_page(page)
             self.project.save()
             if self.page_index == page.page_index and self.document == page.document:
@@ -601,13 +611,19 @@ class LabelWindow:
             region: RegionLabel = payload
             page.regions.append(region)
             self.project.save()
+            if page is not self.page:
+                self._set_status(
+                    f"Região acrescentada à página {page.page_index} de «{page.document}»."
+                )
+                return
             self._render_page()
             self._fill_tree()
             if region.lines:
                 self._select_line(region, region.lines[0])
             self._refresh_status()
 
-        self.worker.run(work, done)
+        if not self.worker.run(work, done):
+            self._set_status("Aguarde: há uma tarefa em andamento.")
 
     # -------------------------------------------------------------- canvas --
 
@@ -1220,7 +1236,8 @@ class LabelWindow:
             )
             self._refresh_status()
 
-        self.worker.run(work, done)
+        if not self.worker.run(work, done):
+            self._set_status("Aguarde: há uma tarefa em andamento.")
 
     def export_manifest(self) -> None:
         self.save()
@@ -1410,6 +1427,7 @@ class QueueDialog:
     def __init__(self, window: LabelWindow, ranking: Ranking, values: list[PageValue]) -> None:
         self.window = window
         self.values = values
+        self.documento = ranking.document
         top = self.top = tk.Toplevel(window.root)
         top.title("Próxima que vale")
         top.transient(window.root)
@@ -1435,6 +1453,10 @@ class QueueDialog:
     def abrir(self) -> None:
         value = self.selecionada()
         if value is None:
+            return
+        if self.window.document != self.documento:
+            self.window._set_status(f"A fila era de «{self.documento}»; o livro aberto mudou.")
+            self.top.destroy()
             return
         self.window.go_page(value.page_index)
         self.window._set_status(f"Fila: {value.describe_pt()}")
@@ -1616,12 +1638,19 @@ class TrainingDialog:
             base_model=Path(self.base_model.get()) if self.base_model.get().strip() else None,
             model_name=self.name_var.get().strip(),
             max_iterations=int(self.iterations.get()),
-            learning_rate=float(self.rate.get() or "0.001"),
+            learning_rate=decimal_number(self.rate.get(), 0.001),
             extend_charset=bool(self.extend.get()),
             documents=(self.document,) if for_book and self.document else (),
             negatives=int(self.negatives.get() or 0),
-            oversample_rare=float(self.oversample.get() or "0"),
+            oversample_rare=decimal_number(self.oversample.get(), 0.0),
         )
+
+    def _config_ou_aviso(self) -> FineTuneConfig | None:
+        try:
+            return self._config()
+        except ValueError as exc:
+            self._append(f"Número inválido no formulário de treino: {exc}")
+            return None
 
     def _append(self, text: str) -> None:
         self.log.insert(tk.END, text + "\n")
@@ -1656,7 +1685,9 @@ class TrainingDialog:
                 "(menu Exportar)."
             )
             return
-        config = self._config()
+        config = self._config_ou_aviso()
+        if config is None:
+            return
 
         def work() -> None:
             try:
@@ -1675,7 +1706,9 @@ class TrainingDialog:
         if not (gt_dir / "index.jsonl").is_file():
             self._append("Exporte a verdade para treino primeiro (menu Exportar).")
             return
-        config = self._config()
+        config = self._config_ou_aviso()
+        if config is None:
+            return
         self.train_button.configure(state=tk.DISABLED)
         self.progress.configure(maximum=config.max_iterations, value=0)
 
@@ -1904,11 +1937,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", type=Path, default=None, help="grava a fila (--sugerir)")
     args = parser.parse_args(argv)
     project = LabelProject.open_or_create(args.project, reviewer=args.reviewer)
+    book = None
     if args.pdf is not None:
-        project.add_document(args.pdf)
+        book = project.add_document(args.pdf)
         project.save()
     if args.sugerir:
-        return suggest(project, args.pdf.stem if args.pdf else None, sample=args.amostra,
+        return suggest(project, book, sample=args.amostra,
                        dpi=args.dpi, out=args.json)
     root = tk.Tk()
     if not project.reviewer:
@@ -1918,8 +1952,8 @@ def main(argv: list[str] | None = None) -> int:
         project.reviewer = (name or "").strip() or "revisor"
         project.save()
     window = LabelWindow(root, project)
-    if args.pdf is not None:
-        window._select_document(args.pdf.stem)
+    if book is not None:
+        window._select_document(book)
     root.mainloop()
     return 0
 

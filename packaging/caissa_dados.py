@@ -28,8 +28,10 @@ desenho do tronco e o da pasta do `.exe` (`chess_diagram_ocr.config._project_roo
 * ``arquivo-se-ausente`` -- indices SQLite e os tres pesos do manifesto: so quando o destino
   nao os tem; existente e diferente e **relatado**, nunca trocado (pode ser um modelo que o
   usuario ajustou aqui).
-* ``substituir`` -- so `models/tessdata/livros/` e `livros.json`: sao artefatos do treinador
-  da suite (`caissa-treinar`), nao trabalho feito na janela; a versao mais nova vence.
+* ``substituir`` -- so `models/tessdata/livros/` e `livros.json`: os modelos por livro, de
+  `caissa-treinar` ou do *Treinar...* da janela. A versao mais nova vence: o arquivo do
+  destino que e mais novo (ou da mesma data) e **mantido** e relatado, e `livros.json` e
+  fundido livro a livro, ficando o treino mais recente de cada um.
 
 Tudo e **rascunho por padrao**: sem `--gravar` o modulo so conta e diz o que faria. Copias
 sao atomicas por renomeacao (`.parcial` -> nome final), como em `caissa_modelos`.
@@ -293,6 +295,26 @@ def _arquivo_se_ausente(item: Item, origem: Path, destino: Path, relatorio: Rela
         _copiar_atomico(fonte, alvo, relatorio)
 
 
+def _fundir_livros(fonte: Path, alvo: Path, item: Item, relatorio: Relatorio) -> None:
+    """`livros.json` dos dois lados: cada livro fica com o treino mais recente."""
+    deles, meu = (json.loads(p.read_text(encoding="utf-8")) for p in (fonte, alvo))
+    livros = {livro["fingerprint"]: livro for livro in meu.get("books", [])}
+    antes = len(livros)
+    trazidos = 0
+    for livro in deles.get("books", []):
+        atual = livros.get(livro["fingerprint"])
+        if atual is None or str(livro.get("trained_at", "")) > str(atual.get("trained_at", "")):
+            livros[livro["fingerprint"]] = livro
+            trazidos += 1
+    if trazidos:
+        meu["updated_at"] = max(str(deles.get("updated_at", "")), str(meu.get("updated_at", "")))
+        meu["books"] = sorted(livros.values(), key=lambda livro: str(livro.get("document", "")))
+        _escrever_atomico(alvo, json.dumps(meu, ensure_ascii=False, indent=1) + "\n", relatorio)
+    relatorio.entradas += trazidos
+    relatorio.diz(f"  + {item.caminho}: {trazidos} livro(s) novos ou mais recentes "
+                  f"(destino tinha {antes})")
+
+
 def _substituir(item: Item, origem: Path, destino: Path, relatorio: Relatorio) -> None:
     fonte = origem / item.caminho
     if not fonte.exists():
@@ -303,14 +325,25 @@ def _substituir(item: Item, origem: Path, destino: Path, relatorio: Relatorio) -
         # arquivos de modelo la seria lixo. So entra onde ja existe a pasta que os usa.
         relatorio.diz(f"  - {item.caminho}: o destino nao tem models/tessdata; pulado")
         return
+    if fonte.name == "livros.json" and (destino / item.caminho).is_file():
+        _fundir_livros(fonte, destino / item.caminho, item, relatorio)
+        return
     arquivos = [fonte] if fonte.is_file() else sorted(p for p in fonte.rglob("*") if p.is_file())
     trocados = 0
     for arquivo in arquivos:
         if arquivo.name.endswith(".parcial"):
             continue
         alvo = destino / arquivo.relative_to(origem)
-        if alvo.is_file() and _iguais(arquivo, alvo):
-            continue
+        if alvo.is_file():
+            if _iguais(arquivo, alvo):
+                continue
+            relativo = alvo.relative_to(destino).as_posix()
+            mais_novo = alvo.stat().st_mtime >= arquivo.stat().st_mtime
+            if mais_novo and relativo not in relatorio.substituir:
+                relatorio.diferentes.append(relativo)
+                relatorio.diz(f"  = {relativo}: o do destino e mais novo; mantido "
+                              f"(--substituir {relativo} para trocar)")
+                continue
         _copiar_atomico(arquivo, alvo, relatorio)
         trocados += 1
     relatorio.diz(f"  + {item.caminho}: {trocados} arquivos copiados ou substituidos")

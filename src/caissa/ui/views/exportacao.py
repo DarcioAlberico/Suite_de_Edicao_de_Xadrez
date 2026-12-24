@@ -272,8 +272,13 @@ class DialogoDeExportacao(QDialog):
             self.aviso.setText("Diga onde gravar o arquivo.")
             return
         caminho = Path(destino)
-        if caminho.suffix.lower() != f".{self.formato}":
-            caminho = caminho.with_suffix(f".{self.formato}")
+        sufixo = caminho.suffix.lower()
+        if sufixo != f".{self.formato}":
+            # Só a extensão de outro formato se troca: em «Karpov vol.2» o «.2» é do nome.
+            if sufixo.removeprefix(".") in BOOK_FORMATS:
+                caminho = caminho.with_suffix(f".{self.formato}")
+            else:
+                caminho = caminho.with_name(f"{caminho.name}.{self.formato}")
             self.destino.setText(str(caminho))
         if caminho.exists() and not self._confirmar_sobrescrever(caminho):
             return

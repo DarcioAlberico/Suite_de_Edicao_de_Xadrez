@@ -6,14 +6,16 @@ import re
 import sys
 from pathlib import Path
 
-from .model import LineStatus
+from .model import LineStatus, PageLabels
 
 __all__ = [
     "FIGURINE_KEYS",
     "STATUS_COLOR",
+    "decimal_number",
     "default_project_dir",
     "fen_problem",
     "letters_to_figurines",
+    "review_work",
     "status_pt",
 ]
 
@@ -40,6 +42,31 @@ def letters_to_figurines(text: str) -> str:
     """``Nf3`` → ``♘f3`` for every English piece letter that starts a move."""
     return _PIECE_MOVE.sub(
         lambda m: (m.group("number") or "") + _LETTER_TO_FIGURINE[m.group("piece")], text
+    )
+
+
+def decimal_number(text: str, default: float) -> float:
+    """A number typed with a comma or a point; ``default`` for an empty field."""
+    text = text.strip()
+    return float(text.replace(",", ".")) if text else default
+
+
+def review_work(page: PageLabels | None) -> tuple[object, ...]:
+    """What a reviewer has put on a page.
+
+    A recognition runs for a long time: compared before and after, it tells
+    whether replacing the page would throw work away.
+    """
+    if page is None:
+        return ()
+    return tuple(
+        (
+            region.index,
+            region.kind,
+            region.start_fen,
+            tuple((line.index, line.status, line.truth) for line in region.lines if line.done),
+        )
+        for region in page.regions
     )
 
 
