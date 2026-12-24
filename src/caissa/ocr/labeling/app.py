@@ -515,15 +515,31 @@ class LabelWindow:
 
     # --------------------------------------------------------- recognition --
 
+    def _take_reading(self, page: PageLabels) -> None:
+        """Keep a new reading, and show it if the reviewer is still on that page."""
+        self.project.put_page(page)
+        self.project.save()
+        if self.page_index == page.page_index and self.document == page.document:
+            self.page = page
+            self._render_page()
+            self._fill_tree()
+            self._select_first_pending()
+        self._refresh_status()
+
+    def _may_discard_decisions(self) -> bool:
+        """Ask before a new reading, when the page already holds decisions."""
+        if self.page is None or not any(line.done for _, line in self.page.lines()):
+            return True
+        return messagebox.askyesno(
+            "Reconhecer de novo",
+            "Esta página já tem decisões. Reconhecer de novo descarta todas. Continuar?",
+        )
+
     def recognise_page(self) -> None:
         if self.document is None:
             messagebox.showinfo("Rotulagem", "Adicione um PDF primeiro.")
             return
-        decided = self.page is not None and any(line.done for _, line in self.page.lines())
-        if decided and not messagebox.askyesno(
-            "Reconhecer de novo",
-            "Esta página já tem decisões. Reconhecer de novo descarta todas. Continuar?",
-        ):
+        if not self._may_discard_decisions():
             return
         pdf, book, index = self.project.pdf_for(self.document), self.document, self.page_index
         dpi, lang = int(self.dpi_var.get()), self.lang_var.get()
@@ -549,14 +565,7 @@ class LabelWindow:
             ):
                 self._set_status(f"Leitura nova descartada; a página {index} ficou como estava.")
                 return
-            self.project.put_page(page)
-            self.project.save()
-            if self.page_index == page.page_index and self.document == page.document:
-                self.page = page
-                self._render_page()
-                self._fill_tree()
-                self._select_first_pending()
-            self._refresh_status()
+            self._take_reading(page)
 
         if not self.worker.run(work, done):
             self._set_status("Aguarde: há uma tarefa em andamento.")

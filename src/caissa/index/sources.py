@@ -484,27 +484,23 @@ class PgnSource:
         only when the profile asks for it.
         """
         self._read_calls += 1
-        emitted = 0
+        units = (self._unit(raw, offset) for raw, offset in self._records(start))
+        yield from islice((unit for unit in units if unit is not None), self.max_games)
+
+    def _records(self, start: int) -> Iterator[tuple[bytes, int]]:
+        """The bytes of each game from byte ``start``, and where in the file it begins."""
         with self.path.open("rb") as handle:
             if start == 0 and handle.read(len(BOM_UTF8)) == BOM_UTF8:
                 start = len(BOM_UTF8)  # the mark hides the first ``[`` from the scanner
             handle.seek(start)
             carry = b""
             offset = start
-            while True:
-                block = handle.read(_BLOCK)
-                if not block:
-                    break
+            while block := handle.read(_BLOCK):
                 buffer = carry + block
                 base = offset - len(carry)
                 cut = 0
                 for game_start, game_end in _game_spans(buffer, final=False):
-                    unit = self._unit(buffer[game_start:game_end], base + game_start)
-                    if unit is not None:
-                        yield unit
-                        emitted += 1
-                        if self.max_games is not None and emitted >= self.max_games:
-                            return
+                    yield buffer[game_start:game_end], base + game_start
                     cut = game_end
                 carry = buffer[cut:]
                 offset += len(block)
@@ -516,12 +512,7 @@ class PgnSource:
                     carry = b""
             base = offset - len(carry)
             for game_start, game_end in _game_spans(carry, final=True):
-                unit = self._unit(carry[game_start:game_end], base + game_start)
-                if unit is not None:
-                    yield unit
-                    emitted += 1
-                    if self.max_games is not None and emitted >= self.max_games:
-                        return
+                yield carry[game_start:game_end], base + game_start
 
     def _unit(self, raw: bytes, offset: int) -> IndexUnit | None:
         if not raw.strip():

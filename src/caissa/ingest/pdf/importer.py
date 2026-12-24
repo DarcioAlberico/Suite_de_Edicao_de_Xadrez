@@ -901,6 +901,14 @@ class PdfImporter:
 
         return combined_finder()
 
+    def _report_ocr(self, report: PageReport) -> None:
+        """Move what the OCR said of this page into its report."""
+        pending = self._pending_ocr
+        if pending is not None and pending[0] == report.index:
+            for key, value in pending[1].items():
+                setattr(report, key, value)
+            self._pending_ocr = None
+
     def _build_page(
         self, index: int, builder: ParagraphBuilder, finder: DiagramFinder | None
     ) -> tuple[PageReport, list[_Entry]]:
@@ -918,11 +926,7 @@ class PdfImporter:
             self._share_page_context(index, text, hits)
             source, reason, confidence, text = self._decide_source(page, frame, text, verdict)
         report = PageReport(index=index, source=source, verdict=reason, confidence=confidence)
-        pending = self._pending_ocr
-        if pending is not None and pending[0] == index:
-            for key, value in pending[1].items():
-                setattr(report, key, value)
-            self._pending_ocr = None
+        self._report_ocr(report)
         report.lines = len(text.lines)
         report.diagrams = len(hits)
         report.diagrams_read = sum(1 for h in hits if h.fen)

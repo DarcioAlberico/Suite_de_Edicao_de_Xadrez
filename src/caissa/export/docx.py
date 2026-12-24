@@ -121,6 +121,7 @@ from caissa.core.model import (
     Table,
     TableCell,
     TableOfContents,
+    TableRow,
     Text,
     TextTransform,
     ThematicBreak,
@@ -1645,22 +1646,7 @@ class _Body:
                 column += max(1, cell.col_span)
             tall = below
             widest = max(widest, column)
-            row_properties: list[str] = []
-            height = _twips(row.height)
-            if height is not None:
-                row_properties.append(
-                    f'<w:trHeight w:val="{max(0, height)}" w:hRule="atLeast"/>'
-                )
-            if row.keep_together:
-                row_properties.append("<w:cantSplit/>")
-            if row.is_header:
-                row_properties.append("<w:tblHeader/>")
-            trailer = (
-                "<w:trPr>" + _in_schema_order(row_properties, _TRPR_ORDER) + "</w:trPr>"
-                if row_properties
-                else ""
-            )
-            rows.append(self.bookmark(row, f"<w:tr>{trailer}{''.join(cells)}</w:tr>"))
+            rows.append(self.bookmark(row, f"<w:tr>{_row_properties(row)}{''.join(cells)}</w:tr>"))
         columns = max(node.column_count, widest)
         widths = [
             _twips(column.width) if index < len(node.columns) else None
@@ -2442,6 +2428,28 @@ def _with_note_mark(body: str, tag: str) -> str:
         f'<w:{tag}Ref/><w:t xml:space="preserve"> </w:t></w:r>'
     )
     return _OPENING_PARAGRAPH.sub(lambda opening: opening[0] + mark, body, count=1)
+
+
+def _row_properties(row: TableRow) -> str:
+    """The ``w:trPr`` of a table row, empty when the row asks for nothing.
+
+    Args:
+        row: The row.
+
+    Returns:
+        The element, or an empty string.
+    """
+    properties: list[str] = []
+    height = _twips(row.height)
+    if height is not None:
+        properties.append(f'<w:trHeight w:val="{max(0, height)}" w:hRule="atLeast"/>')
+    if row.keep_together:
+        properties.append("<w:cantSplit/>")
+    if row.is_header:
+        properties.append("<w:tblHeader/>")
+    if not properties:
+        return ""
+    return "<w:trPr>" + _in_schema_order(properties, _TRPR_ORDER) + "</w:trPr>"
 
 
 def _table_cell(cell: TableCell, content: str, merge: str) -> str:
