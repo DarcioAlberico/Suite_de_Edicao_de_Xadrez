@@ -188,6 +188,10 @@ def connect(
             uri=uri and read_only,
             timeout=30.0,
             isolation_level=None,
+            # The background worker writes with the connection the window opened.  SQLite
+            # serialises its own calls (``sqlite3.threadsafety == 3``); one writer at a time
+            # is what :class:`~caissa.index.background.BackgroundIndexer` guarantees.
+            check_same_thread=False,
         )
     except sqlite3.Error as error:  # pragma: no cover - platform dependent
         msg = f"nao foi possivel abrir o indice {path}: {error}"

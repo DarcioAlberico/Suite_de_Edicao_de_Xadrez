@@ -31,7 +31,7 @@ from __future__ import annotations
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 from caissa.index.errors import QueryError
@@ -218,26 +218,7 @@ class CorpusRegex:
         base = query or Query()
         found: list[Hit] = []
         page = self._reader.search(
-            Query(
-                text=base.text,
-                match=base.match,
-                regex=None,
-                scope=base.scope,
-                move=base.move,
-                position=base.position,
-                position_pattern=base.position_pattern,
-                material=base.material,
-                eco=base.eco,
-                player=base.player,
-                year_min=base.year_min,
-                year_max=base.year_max,
-                annotation=base.annotation,
-                documents=base.documents,
-                stratum=base.stratum,
-                include_collisions=base.include_collisions,
-                limit=limit,
-                offset=0,
-            )
+            replace(base, regex=pattern, limit=limit, offset=0)
         )
         for hit in page.hits:
             document = self._document_for(hit)
@@ -276,19 +257,7 @@ class CorpusRegex:
         base = query or Query()
         scope = base.scope
         page = self._reader.search(
-            Query(
-                text=base.text,
-                match=base.match,
-                scope=scope,
-                documents=base.documents,
-                stratum=base.stratum,
-                player=base.player,
-                year_min=base.year_min,
-                year_max=base.year_max,
-                eco=base.eco,
-                limit=limit,
-                offset=0,
-            )
+            replace(base, regex=pattern, limit=limit, offset=0)
         )
         plan = CorpusSubstitutionPlan(pattern=pattern, replacement=replacement)
         for hit in page.hits:

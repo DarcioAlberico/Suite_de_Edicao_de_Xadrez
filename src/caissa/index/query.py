@@ -27,7 +27,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Final
 
@@ -42,7 +42,6 @@ from caissa.notation.regex_engine import (
     Match,
     MaterialSignature,
     MoveQuery,
-    PatternError,
     PositionPattern,
     RegexEngine,
     Scope,
@@ -228,7 +227,8 @@ class SearchIndex:
             query = Query(text=query)
 
         candidates, truncated = self._candidates(query)
-        rows = self._rows(candidates, query)
+        rows, cut = self._rows(candidates, query)
+        truncated = truncated or cut
         rows = self._apply_predicates(rows, query)
 
         total = len(rows)
@@ -262,7 +262,8 @@ class SearchIndex:
             surviving = _intersect(surviving, found)
 
         if query.position is not None:
-            found = self._position_candidates(query)
+            found, cut = self._position_candidates(query)
+            truncated = truncated or cut
             surviving = _intersect(surviving, found)
 
         return (surviving, truncated)
@@ -358,17 +359,17 @@ class SearchIndex:
             truncated,
         )
 
-    def _position_candidates(self, query: Query) -> dict[int, _Candidate]:
+    def _position_candidates(self, query: Query) -> tuple[dict[int, _Candidate], bool]:
         assert query.position is not None  # noqa: S101 - guarded by the caller
         hits = self.positions.find(
             PositionQuery(
                 placement=query.position,
                 include_collisions=query.include_collisions,
-                limit=_CANDIDATE_CAP,
+                limit=_CANDIDATE_CAP + 1,
             )
         )
         found: dict[int, _Candidate] = {}
-        for hit in hits:
+        for hit in hits[:_CANDIDATE_CAP]:
             existing = found.get(hit.node_id)
             collisions = () if hit.exact else (hit.placement,)
             if existing is None:
@@ -387,11 +388,14 @@ class SearchIndex:
                     position_exact=existing.position_exact,
                     collisions=existing.collisions + collisions,
                 )
-        return found
+        return found, len(hits) > _CANDIDATE_CAP
 
     # -- stage 2: fetch ----------------------------------------------------- #
 
-    def _rows(self, candidates: dict[int, _Candidate] | None, query: Query) -> list[_Row]:
+    def _rows(
+        self, candidates: dict[int, _Candidate] | None, query: Query
+    ) -> tuple[list[_Row], bool]:
+        """The candidates the relational filters keep, and whether the cap cut any."""
         sql = [
             "SELECT n.node_id, n.doc_id, n.scope, n.node_ulid, n.page, n.byte_start, "
             "n.byte_len, n.text, d.uri, d.title, d.kind "
@@ -402,7 +406,7 @@ class SearchIndex:
 
         if candidates is not None:
             if not candidates:
-                return []
+                return [], False
             ids = list(candidates)
             sql.append(f" AND n.node_id IN ({','.join('?' * len(ids))})")
             params.extend(ids)
@@ -430,7 +434,7 @@ class SearchIndex:
             params.append(query.year_max)
 
         sql.append(" ORDER BY n.doc_id, n.ordinal LIMIT ?")
-        params.append(_CANDIDATE_CAP)
+        params.append(_CANDIDATE_CAP + 1)
 
         rows: list[_Row] = []
         for raw in self._connection.execute("".join(sql), params):
@@ -452,9 +456,11 @@ class SearchIndex:
                     candidate=candidate,
                 )
             )
+        truncated = len(rows) > _CANDIDATE_CAP
+        rows = rows[:_CANDIDATE_CAP]
         if query.eco:
             rows = [row for row in rows if self._eco_matches(row.node_id, query.eco)]
-        return rows
+        return rows, truncated
 
     def _eco_matches(self, node_id: int, pattern: str) -> bool:
         row = self._connection.execute(
@@ -491,12 +497,20 @@ class SearchIndex:
         spec = query.move
         move_query = MoveQuery(pattern=spec) if isinstance(spec, str) else spec
         assert move_query is not None  # noqa: S101 - guarded by the caller
+        asked = [
+            f.name
+            for f in fields(MoveQuery)
+            if f.name != "pattern" and getattr(move_query, f.name) != f.default
+        ]
+        if asked:
+            msg = (
+                "o indice guarda o texto do lance, nao a jogada: "
+                f"nao responde a {', '.join(asked)}"
+            )
+            raise QueryError(msg)
         if move_query.pattern is None:
             return rows
-        try:
-            pattern = compile_move_pattern(move_query.pattern)
-        except PatternError:
-            raise
+        pattern = compile_move_pattern(move_query.pattern)
         kept: list[_Row] = []
         for row in rows:
             text = self.text_of(row.node_id, row)
@@ -514,11 +528,7 @@ class SearchIndex:
             material = MaterialSignature.parse(material)
         kept: list[_Row] = []
         for row in rows:
-            placements = self._placements_of(row.node_id)
-            if not placements:
-                continue
-            for placement in placements:
-                fen = f"{placement} w - - 0 1"
+            for fen in self._positions_of(row.node_id):
                 if material is not None and not material.matches(fen):
                     continue
                 if query.position_pattern is not None and not query.position_pattern.matches(fen):
@@ -527,13 +537,14 @@ class SearchIndex:
                 break
         return kept
 
-    def _placements_of(self, node_id: int) -> list[str]:
+    def _positions_of(self, node_id: int) -> list[str]:
+        """The node's positions as FENs, each with its own side to move."""
         from caissa.index.zobrist import unpack_placement
 
         return [
-            unpack_placement(bytes(row[0]))
+            f"{unpack_placement(bytes(row[0]))} {'w' if row[1] else 'b'} - - 0 1"
             for row in self._connection.execute(
-                "SELECT placement FROM positions WHERE node_id = ? LIMIT 4096", (node_id,)
+                "SELECT placement, turn FROM positions WHERE node_id = ? LIMIT 4096", (node_id,)
             )
         ]
 

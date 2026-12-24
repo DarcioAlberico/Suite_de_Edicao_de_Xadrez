@@ -462,6 +462,8 @@ class TextIndex:
             self._connection.execute("DELETE FROM facets WHERE doc_id = ?", (doc_id,))
             self._connection.execute("DELETE FROM positions WHERE doc_id = ?", (doc_id,))
             self._connection.execute("DELETE FROM nodes WHERE doc_id = ?", (doc_id,))
+            # The journal names nodes by id, and the next pass gives those ids to other text.
+            self._connection.execute("DELETE FROM edit_journal WHERE doc_id = ?", (doc_id,))
             self._connection.execute(
                 "UPDATE documents SET node_count = 0, cursor = 0 WHERE doc_id = ?", (doc_id,)
             )

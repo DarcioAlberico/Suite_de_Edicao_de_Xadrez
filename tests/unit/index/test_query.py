@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-from caissa.index import IrSource, Query, QueryError, SearchIndex, TextSource
+from caissa.core.model import Diagram, Document
+from caissa.index import CorpusRegex, IrSource, Query, QueryError, SearchIndex, TextSource
 from caissa.notation.regex_engine import MaterialSignature, MoveQuery, PositionPattern, Scope
 
 from .conftest import OPPOSITE_BISHOPS
@@ -298,3 +299,66 @@ def test_elapsed_is_reported(library):
 def test_an_invalid_fts_expression_is_named(library):
     with pytest.raises(QueryError):
         library.search(Query(match='"unterminated'))
+
+
+# --------------------------------------------------------------------------- #
+# Filters that used to be dropped without a word
+# --------------------------------------------------------------------------- #
+
+
+def test_a_move_condition_the_index_cannot_answer_is_refused(index):
+    index.add(TextSource(uri="mem://prosa", text="so prosa, nenhum lance"))
+    with pytest.raises(QueryError, match="is_capture"):
+        SearchIndex.wrap(index.connection).search(
+            Query(move=MoveQuery(piece="N", is_capture=True))
+        )
+
+
+@pytest.mark.parametrize(("turn", "expected"), [(False, 1), (True, 0)])
+def test_a_board_filter_knows_whose_turn_it_is(index, turn, expected):
+    black_to_move = "4k3/8/8/8/8/8/8/4K3 b - - 0 1"
+    index.add(IrSource(document=Document(body=(Diagram(fen=black_to_move),)), uri="mem://final"))
+    page = SearchIndex.wrap(index.connection).search(
+        Query(position_pattern=PositionPattern(turn=turn))
+    )
+    assert page.total == expected
+
+
+def test_an_answer_cut_by_the_cap_says_so(index, monkeypatch):
+    monkeypatch.setattr("caissa.index.query._CANDIDATE_CAP", 5)
+    index.add(TextSource(uri="mem://longo", text="\n\n".join(f"par {n}" for n in range(9))))
+    page = SearchIndex.wrap(index.connection).search(Query(regex="par"))
+    assert page.total == 5
+    assert page.truncated
+
+
+# --------------------------------------------------------------------------- #
+# Corpus-wide regex
+# --------------------------------------------------------------------------- #
+
+
+def test_the_plan_covers_exactly_what_the_search_showed(index):
+    index.add(TextSource(uri="mem://t", text="12.Nf3?? loses\n\n12.Nf3 is fine"))
+    corpus = CorpusRegex(index)
+    blunders = Query(annotation="??")
+    shown = [hit.text for hit in corpus.search("Nf3", query=blunders)]
+    planned = [node.plan.text for node in corpus.plan("Nf3", "Cf3", query=blunders).nodes]
+    assert planned == shown == ["12.Nf3?? loses"]
+
+
+def test_the_limit_counts_matches_and_not_the_paragraphs_read(index):
+    text = "\n\n".join(["enchimento"] * 30 + ["agulha aqui"])
+    index.add(TextSource(uri="mem://palheiro", text=text))
+    corpus = CorpusRegex(index)
+    assert len(corpus.search("agulha", limit=5)) == 1
+    assert len(corpus.plan("agulha", "x", limit=5).nodes) == 1
+
+
+def test_undo_does_not_write_over_a_document_indexed_again(index):
+    index.add(TextSource(uri="mem://t", text="old alpha"))
+    corpus = CorpusRegex(index)
+    plan = corpus.plan("alpha", "beta")
+    corpus.apply(plan)
+    index.add(TextSource(uri="mem://t", text="completely new content"))
+    assert corpus.undo(plan.batch) == 0
+    assert corpus.search("new content")
