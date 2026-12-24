@@ -79,7 +79,6 @@ from caissa.core.model import (
     RunProps,
     SectionBreak,
     Table,
-    TableCell,
     TableOfContents,
     ThematicBreak,
     document_from_payload,
@@ -92,6 +91,8 @@ from caissa.export.base import (
     ExportError,
     ExportOptions,
     ExportResult,
+    cell_columns,
+    game_heading,
     note_markers,
     unsupported,
 )
@@ -1006,7 +1007,7 @@ class PdfExporter(Exporter):
         self.context.audit_feature("table_spans", node=node, original="tabela")
         if node.caption_above:
             self._table_caption(node)
-        grid = _cell_columns(node)
+        grid = cell_columns(node)
         columns = max(
             node.column_count, *(column + cell.col_span for row in grid for column, cell in row), 1
         )
@@ -1159,14 +1160,29 @@ class PdfExporter(Exporter):
 
     def _block_game_score(self, node: GameScore) -> None:
         self.context.count("games")
+        line_height = self.body_size * self.leading
+        heading = [
+            line
+            for text in game_heading(node)
+            for line, _ in self._break_lines(
+                [self._make_run(text, RunProps(font_weight=700))], self.text_width
+            )
+        ]
+        # The heading stays with the first line of the moves.
+        if heading and self.cursor - (len(heading) + 1) * line_height < self.margin:
+            self._new_page()
+        for line in heading:
+            self._emit(line, Alignment.CENTER, line_height, last=True)
         text = _NAG_CODE.sub(
             lambda match: match[0] if match[1] is None else nag_symbol(int(match[1])),
             game_to_pgn(node, include_headers=False),
         )
+        if not node.render.show_result:
+            text = text.rstrip().removesuffix(node.result)
         self._place(
             [_Run(text, self.faces["roman"], self.body_size)],
             Alignment.JUSTIFY,
-            self.body_size * self.leading,
+            line_height,
         )
         self._space(self.body_size * 0.4)
 
@@ -1548,38 +1564,6 @@ def _freeze(entries: Sequence[OutlineEntry]) -> list[OutlineEntry]:
         )
         for entry in entries
     ]
-
-
-def _cell_columns(table: Table) -> list[list[tuple[int, TableCell]]]:
-    """Find the column each cell starts at.
-
-    A cell covered by a taller neighbour above is simply absent from its row, so
-    the cells after it have to step over the column.
-
-    Args:
-        table: The table.
-
-    Returns:
-        ``(column, cell)`` pairs for each row.
-    """
-    grid: list[list[tuple[int, TableCell]]] = []
-    covered: dict[int, int] = {}
-    for row in table.rows:
-        placed: list[tuple[int, TableCell]] = []
-        below = {column: left - 1 for column, left in covered.items() if left > 1}
-        column = 0
-        for cell in row.cells:
-            while column in covered:
-                column += 1
-            placed.append((column, cell))
-            if cell.row_span > 1:
-                below.update(
-                    dict.fromkeys(range(column, column + cell.col_span), cell.row_span - 1)
-                )
-            column += cell.col_span
-        grid.append(placed)
-        covered = below
-    return grid
 
 
 def _merge(base: RunProps, extra: RunProps | None) -> RunProps:

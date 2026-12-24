@@ -229,7 +229,7 @@ def test_a_game_says_who_played_and_how_it_ended(tmp_path: Path) -> None:
         '[Result "1-0"]\n\n1. e4 e5 1-0'
     )
     body, _ = _latex(tmp_path, game)
-    assert "\\gameheading{Ana -- Bia\\\\ Copa \\& Liga, 1999.??.??}\n\\newchessgame" in body
+    assert "\\gameheading{Ana \u2013 Bia\\\\ Copa \\& Liga, 1999.??.??}\n\\newchessgame" in body
     assert "\\mainline{1. e4 e5}\n1-0" in body
 
 
@@ -283,6 +283,49 @@ def test_a_line_break_does_not_end_the_table_row(tmp_path: Path) -> None:
     ) in body
 
 
+def test_a_tall_latex_cell_holds_its_column_in_the_rows_below(tmp_path: Path) -> None:
+    """The next row used to slide under it, and the rule ran through it."""
+    table = Table(
+        rows=(
+            TableRow(cells=(_cell("um"), _cell("alta", row_span=2, col_span=2), _cell("dois"))),
+            TableRow(cells=(_cell("tres"), _cell("quatro"))),
+            TableRow(cells=(_cell("a"), _cell("b"), _cell("c"), _cell("d"))),
+        )
+    )
+    body, _ = _latex(tmp_path, table)
+    assert "\\begin{tabular}{|l|l|l|l|}" in body
+    assert (
+        "um & \\multicolumn{2}{|l|}{alta} & dois \\\\\n\\cline{1-1}\\cline{4-4}\n"
+        "tres & \\multicolumn{2}{|l|}{} & quatro \\\\\n\\hline\n"
+        "a & b & c & d \\\\\n\\hline\n"
+    ) in body, body
+
+
+def test_a_latex_table_is_as_wide_as_its_spans(tmp_path: Path) -> None:
+    """Counting cells gave one column to a row of one double cell, which TeX refuses."""
+    body, _ = _latex(tmp_path, Table(rows=(TableRow(cells=(_cell("x", col_span=2),)),)))
+    assert "\\begin{tabular}{|l|l|}" in body
+
+
+def test_a_latex_diagram_prints_its_label_and_its_solution(tmp_path: Path) -> None:
+    """Both stayed in the IR; the label stands for the number, which is still counted."""
+    diagram = Diagram(
+        fen=KINGS,
+        number=99,
+        label="Diagrama 12_a",
+        caption=(Text(content="Legenda"),),
+        solution=GameScore(children=(MoveNode(san="Kb2", ply=1),)),
+    )
+    body, result = _latex(tmp_path, diagram)
+    assert "\\refstepcounter{diagrama}\\textbf{Diagrama 12\\_a} \\quad Legenda" in body
+    assert "\\diagramnumber" not in body
+    # The moves are played from the diagram, not from the starting array.
+    after = body.partition("\\end{diagrama}")[2]
+    assert f"{KINGS}" in after
+    assert "\\mainline{1. Kb2}" in after
+    assert "game_score" not in _warned(result)
+
+
 @needs_pdflatex
 def test_notes_signs_headers_and_broken_cells_compile(tmp_path: Path) -> None:
     """The constructs above only count if the engine takes them."""
@@ -296,10 +339,23 @@ def test_notes_signs_headers_and_broken_cells_compile(tmp_path: Path) -> None:
         Footnote(ref="fn-1", marker="*", content=(_paragraph("RODAPE"),)),
         Endnote(ref="en-1", content=(_paragraph("FIM"),)),
         Table(rows=(TableRow(cells=(TableCell(content=(_paragraph(broken),)), _cell("lado"))),)),
+        Table(
+            rows=(
+                TableRow(cells=(_cell("torre", row_span=2, col_span=2), _cell("dama"))),
+                TableRow(cells=(_cell("bispo"),)),
+            )
+        ),
+        Diagram(
+            fen=KINGS,
+            number=1,
+            label="Estudo",
+            solution=GameScore(children=(MoveNode(san="Kb2", ply=1),)),
+        ),
         game,
     )
     printed = _compiled(result.path)
     expected = ("RODAPE", "FIM", "alto", "baixo", "lado", "Ana", "[Copa]")
+    expected += ("torre", "dama", "bispo", "Estudo", "b2")
     assert [word for word in expected if word not in printed] == []
 
 
@@ -517,6 +573,42 @@ def test_a_game_prints_its_nags_as_signs(tmp_path: Path) -> None:
     pages, _ = _pdf(tmp_path, game)
     text = _text(pages)
     assert "1. e4! {custa $5} 1... e5?! 2. Nf3\u2a72 (2. f4??) *" in text, ascii(text)
+
+
+def test_a_pdf_game_says_who_played(tmp_path: Path) -> None:
+    """The header stands above the moves, with the unknown fields left out."""
+    game = game_from_pgn(
+        '[Event "Copa"]\n[Date "1999.??.??"]\n[White "Ana"]\n[Black "Bia"]\n'
+        '[Result "1-0"]\n\n1. e4 e5 1-0'
+    )
+    pages, _ = _pdf(tmp_path, game)
+    assert _text(pages) == "Ana \u2013 Bia Copa, 1999.??.?? 1. e4 e5 1-0"
+
+
+def test_the_render_options_silence_the_pdf_header_and_result(tmp_path: Path) -> None:
+    game = GameScore(
+        title="Titulo",
+        headers=GameHeaders(white="Ana", black="Bia", result="1-0"),
+        render=GameRenderOptions(show_headers=False, show_result=False),
+        children=(MoveNode(san="e4", ply=1),),
+    )
+    pages, _ = _pdf(tmp_path, game)
+    assert _text(pages) == "Titulo 1. e4"
+
+
+def test_a_pdf_game_header_is_not_left_alone_at_the_foot_of_the_page(tmp_path: Path) -> None:
+    """Whatever stands above it, the header is on the page its moves begin on."""
+    game = GameScore(
+        headers=GameHeaders(white="Ana", black="Bia", event="Copa"),
+        children=(MoveNode(san="e4", ply=1),),
+    )
+    broken = set()
+    for lines in range(57, 62):
+        pages, _ = _pdf(tmp_path, *[_paragraph("x")] * lines, game)
+        where = {word[4]: number for number, page in enumerate(pages) for word in page}
+        assert where["Ana"] == where["e4"], lines
+        broken.add(where["Ana"])
+    assert len(broken) == 2, "nenhuma das alturas testadas chegou ao pe da pagina"
 
 
 # --------------------------------------------------------------------------- #

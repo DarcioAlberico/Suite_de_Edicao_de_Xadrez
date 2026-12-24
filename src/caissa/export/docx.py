@@ -130,7 +130,14 @@ from caissa.core.model import (
     VerticalAlign,
     tag_of,
 )
-from caissa.export.base import ExportContext, Exporter, ExportError, ExportOptions, ExportResult
+from caissa.export.base import (
+    ExportContext,
+    Exporter,
+    ExportError,
+    ExportOptions,
+    ExportResult,
+    game_heading,
+)
 from caissa.export.diagrams import DiagramRenderer, diagram_alt_text
 from caissa.export.emf import EmfError, svg_to_emf, svg_to_png
 from caissa.export.profiles import DOCX_PROFILE
@@ -1849,7 +1856,17 @@ class _Body:
         # The style is forced, not defaulted: it is the only thing that tells
         # the reader this paragraph is a movetext and not prose, so a game left
         # in some other style would come back as a bag of text runs.
-        return self.bookmark(
+        #
+        # The heading stands outside the bookmark, in a style of its own: the
+        # reader knows by it that the text was generated from the game.
+        heading = "".join(
+            self._paragraph(
+                ParagraphProps(style="GameHeading"),
+                _run(line, RunProps(font_weight=700), self.context),
+            )
+            for line in game_heading(node)
+        )
+        return heading + self.bookmark(
             node,
             self._paragraph(
                 _force_paragraph_style(getattr(node, "props", None), "GameScore"),
@@ -1874,14 +1891,18 @@ class _Body:
                 self._game_token(f"{{{escape_pgn_comment(node.initial_comment)}}}")
             )
         self._game_line(node.children, runs, force_number=True)
-        runs.append(self._game_token(node.result))
+        # A result the author chose not to show is hidden text, not missing text:
+        # it is where the reader finds how the game ended.
+        silent = None if node.render.show_result else RunProps(hidden=True)
+        runs.append(self._game_token(node.result, silent))
         return "".join(runs)
 
-    def _game_token(self, text: str, *, space: bool = True) -> str:
+    def _game_token(self, text: str, props: RunProps | None = None, *, space: bool = True) -> str:
         """Render one movetext token, preceded by its separating space.
 
         Args:
             text: The token.
+            props: Its run properties, if any.
             space: Whether a space belongs in front of it. A closing bracket
                 takes none, and neither does the first token of a line.
 
@@ -1890,7 +1911,7 @@ class _Body:
         """
         lead = _SPACE_RUN if space and self._movetext_started else ""
         self._movetext_started = True
-        return lead + _run(text, None, self.context)
+        return lead + _run(text, props, self.context)
 
     def _game_line(
         self, children: Sequence[Any], runs: list[str], *, force_number: bool
@@ -2955,6 +2976,7 @@ _BUILTIN_STYLES: tuple[tuple[str, str, str, str], ...] = (
     ("Code", "Codigo", "Normal", ""),
     ("Diagram", "Diagrama", "Normal", '<w:keepNext/><w:jc w:val="center"/>'),
     ("GameScore", "Partida", "Normal", ""),
+    ("GameHeading", "Cabecalho da partida", "Normal", '<w:keepNext/><w:jc w:val="center"/>'),
     ("GroupTitle", "Titulo de grupo", "Normal", '<w:keepNext/>'),
     ("ListParagraph", "Paragrafo de lista", "Normal", '<w:contextualSpacing/>'),
     ("Definition", "Definicao", "Normal", '<w:ind w:left="567"/>'),
@@ -3756,7 +3778,7 @@ def _read_paragraph(element: ET.Element, state: _ReadState) -> Block | None:
         A :class:`~caissa.core.model.blocks.Paragraph`, a
         :class:`~caissa.core.model.blocks.Heading` or a
         :class:`~caissa.core.model.game.GameScore`, or ``None`` for a paragraph
-        that carries only a section break.
+        that carries only a section break or the generated heading of a game.
     """
     properties = element.find(f"{{{W}}}pPr")
     style = ""
@@ -3764,7 +3786,8 @@ def _read_paragraph(element: ET.Element, state: _ReadState) -> Block | None:
         reference = properties.find(f"{{{W}}}pStyle")
         if reference is not None:
             style = reference.get(f"{{{W}}}val") or ""
-        if properties.find(f"{{{W}}}sectPr") is not None and not list(element):
+        section = properties.find(f"{{{W}}}sectPr") is not None and not list(element)
+        if section or style == "GameHeading":
             return None
     if style == "GameScore":
         return _read_game(element)

@@ -53,11 +53,14 @@ from caissa.core.model import (
     Document,
     Endnote,
     Footnote,
+    GameScore,
     IRNode,
     NoteRef,
     ParagraphProps,
     RunProps,
     StyleSheet,
+    Table,
+    TableCell,
     tag_of,
     walk,
 )
@@ -74,7 +77,9 @@ __all__ = [
     "FormatProfile",
     "PropertySupport",
     "approximate",
+    "cell_columns",
     "full",
+    "game_heading",
     "is_specified",
     "note_markers",
     "substitute",
@@ -981,6 +986,60 @@ def note_markers(document: Document) -> dict[str, str]:
     numbers = (str(number) for number in itertools.count(1) if str(number) not in fixed.values())
     refs = dict.fromkeys(node.ref for node in (*calls, *notes))
     return {ref: fixed.get(ref) or next(numbers) for ref in refs}
+
+
+def cell_columns(table: Table) -> list[list[tuple[int, TableCell]]]:
+    """Find the column each cell starts at.
+
+    A cell covered by a taller neighbour above is simply absent from its row, so
+    the cells after it have to step over the column.
+
+    Args:
+        table: The table.
+
+    Returns:
+        ``(column, cell)`` pairs for each row.
+    """
+    grid: list[list[tuple[int, TableCell]]] = []
+    covered: dict[int, int] = {}
+    for row in table.rows:
+        placed: list[tuple[int, TableCell]] = []
+        below = {column: left - 1 for column, left in covered.items() if left > 1}
+        column = 0
+        for cell in row.cells:
+            while column in covered:
+                column += 1
+            placed.append((column, cell))
+            if cell.row_span > 1:
+                below.update(
+                    dict.fromkeys(range(column, column + cell.col_span), cell.row_span - 1)
+                )
+            column += cell.col_span
+        grid.append(placed)
+        covered = below
+    return grid
+
+
+def game_heading(node: GameScore) -> list[str]:
+    """What is printed above a game: its title, the players and the event.
+
+    ``show_headers`` silences the last two. A field PGN marks as unknown is left
+    out rather than printed as a question mark.
+
+    Args:
+        node: The game.
+
+    Returns:
+        One string for each line there is.
+    """
+    headers = node.headers
+    lines = [node.title or ""]
+    if node.render.show_headers:
+        if {headers.white, headers.black} - {"", "?"}:
+            lines.append(f"{headers.white} \u2013 {headers.black}")
+        place = (headers.event, headers.site, headers.date)
+        lines.append(", ".join(part for part in place if part not in ("", "?", "????.??.??")))
+    return [line for line in lines if line]
 
 
 def iter_set_run_properties(props: RunProps) -> Iterable[tuple[str, object]]:

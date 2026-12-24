@@ -32,6 +32,9 @@ from caissa.core.model import (
     Endnote,
     Figure,
     Footnote,
+    GameHeaders,
+    GameRenderOptions,
+    GameScore,
     Group,
     Heading,
     ImageBlock,
@@ -40,6 +43,7 @@ from caissa.core.model import (
     ListBlock,
     ListItem,
     ListKind,
+    MoveNode,
     NoteRef,
     NumberingRef,
     Paragraph,
@@ -605,6 +609,60 @@ def test_a_paragraph_style_is_written_in_schema_order(tmp_path: Path) -> None:
     )
     package = _export(tmp_path, _p("a"), styles=StyleSheet(paragraph_styles=(style,)))
     assert 'w:styleId="Corpo"' in package.data["word/styles.xml"].decode()
+
+
+# --------------------------------------------------------------------------- #
+# The header of a game
+# --------------------------------------------------------------------------- #
+def _game(**fields: object) -> GameScore:
+    return GameScore(
+        headers=GameHeaders(white="Ana", black="Bia", event="Copa", result="1-0"),
+        children=(MoveNode(san="e4", ply=1),),
+        **fields,
+    )
+
+
+def _printed(tmp_path: Path, *body: Block) -> list[str]:
+    """The paragraphs Word prints, hidden runs left out."""
+    root = _export(tmp_path, *body).body
+    shown = [
+        "".join(_text(run) for run in item.iter(f"{W}r") if run.find(f"{W}rPr/{W}vanish") is None)
+        for item in root.iter(f"{W}p")
+    ]
+    return [text.strip() for text in shown if text.strip()]
+
+
+def test_a_game_says_who_played(tmp_path: Path) -> None:
+    """The moves were printed with no players and no event."""
+    expected = ["Titulo", "Ana \u2013 Bia", "Copa", "1. e4 1-0"]
+    assert _printed(tmp_path, _game(title="Titulo")) == expected
+
+
+def test_the_render_options_silence_the_header_and_the_result(tmp_path: Path) -> None:
+    options = GameRenderOptions(show_headers=False, show_result=False)
+    assert _printed(tmp_path, _game(render=options)) == ["1. e4"]
+
+
+@pytest.mark.parametrize("identity", [True, False])
+@pytest.mark.parametrize("shown", [True, False])
+def test_the_header_of_a_game_does_not_come_back_as_prose(
+    tmp_path: Path, identity: bool, shown: bool
+) -> None:
+    """It was generated from the game, alone and as the solution of a diagram."""
+    options = GameRenderOptions(show_headers=shown, show_result=shown)
+    game = _game(title="Titulo", render=options)
+    study = Diagram(fen=STARTING, caption=(Text(content="Estudo"),), solution=_game(render=options))
+    target = tmp_path / "livro.docx"
+    DocxExporter().export(
+        Document(body=(game, study, _p("fim"))), target, DocxOptions(track_identity=identity)
+    )
+    body = read_docx(target).body
+    assert [type(block) for block in body] == [GameScore, Diagram, Paragraph]
+    if identity:
+        assert [body[0].id, body[1].id] == [game.id, study.id]
+    for score in (body[0], body[1].solution):
+        assert score.children[0].san == "e4"
+        assert score.headers.result == "1-0"
 
 
 # --------------------------------------------------------------------------- #

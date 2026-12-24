@@ -33,8 +33,8 @@ about this writer.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -85,6 +85,7 @@ from caissa.core.model import (
     Subscript,
     Superscript,
     Table,
+    TableCell,
     TableOfContents,
     Text,
     ThematicBreak,
@@ -98,6 +99,8 @@ from caissa.export.base import (
     Exporter,
     ExportOptions,
     ExportResult,
+    cell_columns,
+    game_heading,
     note_markers,
     substitute,
     unsupported,
@@ -486,46 +489,32 @@ class LatexExporter(Exporter):
         return f"\\[\n{body}\n\\]"
 
     def _block_table(self, node: Table) -> str:
-        columns = node.column_count or (
-            max((len(row.cells) for row in node.rows), default=1)
+        grid = cell_columns(node)
+        columns = max(
+            node.column_count, *(column + cell.col_span for row in grid for column, cell in row), 1
         )
-        spec = "|" + "l|" * columns
-        parts = [f"\\begin{{tabular}}{{{spec}}}", "\\hline"]
-        for row in node.rows:
+        parts = [f"\\begin{{tabular}}{{|{'l|' * columns}}}", "\\hline"]
+        # Each tall cell still open: the rows it has left and its width, by column.
+        tall: dict[int, tuple[int, int]] = {}
+        for number, (row, placed) in enumerate(zip(node.rows, grid, strict=True), start=1):
             self._context.count("nodes")
             self._context.audit_node_fields(row)
-            cells = []
-            for cell in row.cells:
-                self._context.count("nodes")
-                self._context.audit_node_fields(cell)
-                # A table cell is LR mode: an alignment *environment* inside one
-                # stops the compiler dead with "Not allowed in LR mode". LaTeX's
-                # own answer is the column specifier, so the cell's alignment
-                # goes there instead.
-                self._in_cell += 1
-                try:
-                    body = " ".join(self.block(child) for child in cell.content)
-                finally:
-                    self._in_cell -= 1
-                spec = _CELL_SPEC.get(
-                    cell.alignment.value if cell.alignment else "left", "l"
-                )
-                if "\\\\\n" in body:
-                    # In LR mode the break would end the row; a paragraph box has lines.
-                    align = {"c": "\\centering", "r": "\\raggedleft"}.get(spec, "\\raggedright")
-                    body = (
-                        f"\\parbox[t]{{\\dimexpr\\linewidth*{cell.col_span}/{columns}"
-                        f"-2\\tabcolsep\\relax}}{{{align} {body}\\strut}}"
-                    )
-                if cell.col_span > 1 or spec != "l":
-                    body = f"\\multicolumn{{{cell.col_span}}}{{|{spec}|}}{{{body}}}"
+            # A tall cell is written in its first row; below it goes an empty one,
+            # as wide, so the later cells stay in their own columns.
+            cells = {
+                column: (width, f"\\multicolumn{{{width}}}{{|l|}}{{}}" if width > 1 else "")
+                for column, (_, width) in tall.items()
+            }
+            tall = {column: (left - 1, width) for column, (left, width) in tall.items() if left > 1}
+            for column, cell in placed:
+                cells[column] = (cell.col_span, self._table_cell(cell, columns))
                 if cell.row_span > 1:
                     self._context.audit_feature(
                         "table_spans", node=cell, original=f"rowspan={cell.row_span}"
                     )
-                cells.append(body)
-            parts.append(" & ".join(cells) + " \\\\")
-            parts.append("\\hline")
+                    tall[column] = (cell.row_span - 1, cell.col_span)
+            parts.append(_table_row(cells) + " \\\\")
+            parts.append("\\hline" if number == len(node.rows) else _rule_below(tall, columns))
         parts.append("\\end{tabular}")
         table = "\n".join(parts)
         if node.caption:
@@ -535,6 +524,39 @@ class LatexExporter(Exporter):
                 + f"\n\\caption{{{self.inlines(node.caption)}}}\n\\end{{table}}"
             )
         return table
+
+    def _table_cell(self, cell: TableCell, columns: int) -> str:
+        """One cell of a table.
+
+        Args:
+            cell: The cell.
+            columns: How many columns the table has.
+
+        Returns:
+            The LaTeX between two ``&``.
+        """
+        self._context.count("nodes")
+        self._context.audit_node_fields(cell)
+        # A table cell is LR mode: an alignment *environment* inside one
+        # stops the compiler dead with "Not allowed in LR mode". LaTeX's
+        # own answer is the column specifier, so the cell's alignment
+        # goes there instead.
+        self._in_cell += 1
+        try:
+            body = " ".join(self.block(child) for child in cell.content)
+        finally:
+            self._in_cell -= 1
+        spec = _CELL_SPEC.get(cell.alignment.value if cell.alignment else "left", "l")
+        if "\\\\\n" in body:
+            # In LR mode the break would end the row; a paragraph box has lines.
+            align = {"c": "\\centering", "r": "\\raggedleft"}.get(spec, "\\raggedright")
+            body = (
+                f"\\parbox[t]{{\\dimexpr\\linewidth*{cell.col_span}/{columns}"
+                f"-2\\tabcolsep\\relax}}{{{align} {body}\\strut}}"
+            )
+        if cell.col_span > 1 or spec != "l":
+            body = f"\\multicolumn{{{cell.col_span}}}{{|{spec}|}}{{{body}}}"
+        return body
 
     def _block_figure(self, node: Figure) -> str:
         body = self.blocks(node.content)
@@ -548,14 +570,25 @@ class LatexExporter(Exporter):
         self._context.count("diagrams")
         marks = tuple(self._diagrams._marks_for(node))
         caption = self.inlines(node.caption) if node.caption else None
-        return tex.diagram_block(
+        if node.label:
+            # The label stands for the number, but the diagram is still counted.
+            step = "" if node.number is None else "\\refstepcounter{diagrama}"
+            label = f"{step}\\textbf{{{_prose(node.label)}}}"
+            caption = f"{label} \\quad {caption}" if caption else label
+        board = tex.diagram_block(
             node.fen,
             caption_tex=caption,
-            number=node.number is not None,
+            number=node.number is not None and not node.label,
             marks=marks,
             inverse=node.orientation == "black",
             stipulation=node.stipulation,
         )
+        if node.solution is None or not node.solution.children:
+            return board
+        solution = node.solution
+        if not solution.initial_fen:
+            solution = replace(solution, initial_fen=node.fen)
+        return f"{board}\n{self._block_game_score(solution)}"
 
     def _block_image_block(self, node: ImageBlock) -> str:
         self._context.audit_feature("images", node=node, original=node.resource)
@@ -644,14 +677,7 @@ class LatexExporter(Exporter):
         Returns:
             One LaTeX piece, or none.
         """
-        headers = node.headers
-        lines = [node.title or ""]
-        if node.render.show_headers:
-            if {headers.white, headers.black} - {"", "?"}:
-                lines.append(f"{headers.white} -- {headers.black}")
-            place = (headers.event, headers.site, headers.date)
-            lines.append(", ".join(part for part in place if part not in ("", "?", "????.??.??")))
-        body = "\\\\ ".join(_prose(line) for line in lines if line)
+        body = "\\\\ ".join(_prose(line) for line in game_heading(node))
         if not body:
             return []
         return [f"\\textbf{{{body}}}" if self._in_cell else f"\\gameheading{{{body}}}"]
@@ -981,6 +1007,46 @@ def _aligned(body: str, props: Any) -> str:
     if environment is None:
         return body
     return f"\\begin{{{environment}}}\n{body}\n\\end{{{environment}}}"
+
+
+def _table_row(cells: Mapping[int, tuple[int, str]]) -> str:
+    """The cells of one row, with an empty one in every column nobody fills.
+
+    Args:
+        cells: The width and the LaTeX of each cell, by column.
+
+    Returns:
+        The row, without the line end that closes it.
+    """
+    pieces: list[str] = []
+    end = 0
+    for column, (width, body) in sorted(cells.items()):
+        pieces.extend([""] * (column - end))
+        pieces.append(body)
+        end = column + width
+    return " & ".join(pieces)
+
+
+def _rule_below(tall: Mapping[int, tuple[int, int]], columns: int) -> str:
+    """The rule under a row, open where a tall cell goes through it.
+
+    Args:
+        tall: The rows left and the width of each open cell, by column.
+        columns: How many columns the table has.
+
+    Returns:
+        The LaTeX; empty when tall cells take the whole width.
+    """
+    if not tall:
+        return "\\hline"
+    covered = {
+        column for start, (_, width) in tall.items() for column in range(start, start + width)
+    }
+    return "".join(
+        f"\\cline{{{column + 1}-{column + 1}}}"
+        for column in range(columns)
+        if column not in covered
+    )
 
 
 def _starting_board(initial_fen: str | None) -> chess.Board | None:
