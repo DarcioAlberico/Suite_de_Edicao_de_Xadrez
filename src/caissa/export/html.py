@@ -139,9 +139,14 @@ from caissa.core.model import (
     resolve_paragraph_props,
     resolve_run_props,
     tag_of,
-    walk,
 )
-from caissa.export.base import ExportContext, Exporter, ExportOptions, ExportResult
+from caissa.export.base import (
+    ExportContext,
+    Exporter,
+    ExportOptions,
+    ExportResult,
+    note_markers,
+)
 from caissa.export.diagrams import DiagramRenderer, RenderedDiagram
 from caissa.export.profiles import HTML_PROFILE
 from caissa.export.text import (
@@ -2004,7 +2009,7 @@ class XhtmlBuilder:
         self.headings: list[tuple[int, str, str]] = []
         self.notes: list[Footnote | Endnote] = []
         self.index_entries: list[tuple[tuple[str, ...], str]] = []
-        self._note_marks = _note_marks(context.document)
+        self._note_marks = note_markers(context.document)
         self._called_notes: set[str] = set()
         self._anchor_counter = 0
         self._ids: dict[str, str] = {}
@@ -3513,29 +3518,6 @@ class XhtmlBuilder:
             self.decorations.stylesheet(),
         ]
         return legal_xml("\n".join(part for part in parts if part))
-
-
-def _note_marks(document: Document) -> dict[str, str]:
-    """Decide what each note is called by, for the call and for the note alike.
-
-    Args:
-        document: The IR.
-
-    Returns:
-        The mark of every note, keyed by its ``ref``, in the order the text first
-        calls them; notes nothing calls come last. A mark written on the note or
-        on a call stands for both, and any other note gets its position.
-    """
-    nodes = [
-        node for _path, node in walk(document) if isinstance(node, (NoteRef, Footnote, Endnote))
-    ]
-    calls = [node.ref for node in nodes if isinstance(node, NoteRef)]
-    written: dict[str, str] = {}
-    for node in nodes:
-        if node.marker:
-            written.setdefault(node.ref, node.marker)
-    refs = dict.fromkeys(calls + [node.ref for node in nodes])
-    return {ref: written.get(ref, str(number)) for number, ref in enumerate(refs, start=1)}
 
 
 _START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"

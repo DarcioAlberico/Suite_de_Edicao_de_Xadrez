@@ -195,6 +195,19 @@ def test_a_mark_written_on_the_note_is_the_mark_of_its_call(tmp_path: Path) -> N
     assert _notes(pages) == [("*", "x"), ("†", "y")]
 
 
+def test_a_number_the_author_fixed_is_not_given_to_another_note(tmp_path: Path) -> None:
+    document = Document(
+        body=(
+            _paragraph("a", NoteRef(ref="x"), " b", NoteRef(ref="y")),
+            _note("x"),
+            _note("y", marker="1"),
+        )
+    )
+    pages = _audit(_export(document, tmp_path, "single"))
+    assert _calls(pages) == ["2", "1"]
+    assert _notes(pages) == [("2", "x"), ("1", "y")]
+
+
 @pytest.mark.parametrize("kind", FORMATS)
 def test_a_note_called_inside_a_link_still_gets_its_way_back(
     tmp_path: Path, kind: str

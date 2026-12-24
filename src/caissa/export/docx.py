@@ -4406,7 +4406,7 @@ def _read_table(element: ET.Element, state: _ReadState) -> Table:
     Returns:
         The table.
     """
-    from caissa.core.model import TableColumn, TableRow
+    from caissa.core.model import TableColumn
 
     spans = _read_row_spans(element)
     rows: list[TableRow] = []
