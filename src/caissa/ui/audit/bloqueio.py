@@ -56,6 +56,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, TypeVar
 
+from caissa.ui.audit.capture import _preparar
+
 UTC = timezone(timedelta(0))
 """`datetime.UTC` só existe no 3.11, e o venv do **tronco** -- que é onde o PyQt6 mora
 (ADR-0009) -- é 3.10. O alias deixa o resto do módulo escrito na forma nova e faz o arnês rodar
@@ -69,7 +71,6 @@ construída é idêntica por definição (`timezone(timedelta(0)) is timezone.ut
 ser reescrita. A regra está certa para o resto do repositório; aqui ela quebrava o arnês."""
 
 TRONCO = Path(r"C:\Python-Chess2\ChessVisionOFF_Puro")
-PASTA_DE_FONTES = r"C:\Windows\Fonts"
 
 ORCAMENTO_MS = 16.0
 """O piso do SPEC §11.3. Um quadro a 60 Hz -- acima disto a janela pulou um quadro."""
@@ -681,15 +682,6 @@ def sem_travar(
 
 
 # ------------------------------------------------------- exercício contra o tronco de verdade
-
-
-def _preparar(caminho_do_tronco: Path = TRONCO) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    if Path(PASTA_DE_FONTES).is_dir():
-        os.environ.setdefault("QT_QPA_FONTDIR", PASTA_DE_FONTES)
-    fonte = str(caminho_do_tronco / "src")
-    if fonte not in sys.path:
-        sys.path.insert(0, fonte)
 
 
 def _descartar(janela: Any, aplicacao: Any) -> None:

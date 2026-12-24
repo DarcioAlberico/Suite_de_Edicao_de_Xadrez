@@ -43,12 +43,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import platform
 import statistics
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -261,13 +260,11 @@ def _baseline_page(page: Page, model: Any, device: str, options: Any, totals: Ru
     )
     from chess_diagram_ocr.pdf_io import opened, render_pdf_page
     from chess_diagram_ocr.pdf_text import contexts_for_pdf_page
-    from chess_diagram_ocr.preprocess import IDENTITY, BoardNormalizer
     from chess_diagram_ocr.semantics import compose_fen, infer_side_to_move
 
     timer = _Timer(totals)
     arch = getattr(model, "arch", DEFAULT_ARCH)
     temperature = float(getattr(model, "temperature", 1.0))
-    normalizador = BoardNormalizer(options.normalizer if options.normalizer is not None else IDENTITY)
 
     # Informational: how much of render/detect/context is just opening the file
     # again. `evaluate_field` passes a path, so the trunk opens the document
@@ -307,7 +304,7 @@ def _baseline_page(page: Page, model: Any, device: str, options: Any, totals: Ru
         cells_per_view = []
         with timer("split"):
             for view in views:
-                cells_per_view.append(split_board_into_cells(normalizador.normalize(view)))
+                cells_per_view.append(split_board_into_cells(view))
 
         with timer("preprocess"):
             tensors = [
@@ -399,7 +396,6 @@ def _accelerated_page(
         [c.board_rgb for c in candidates],
         classifier,
         mode=options.orientation,
-        normalizer=options.normalizer,
         timings=stage,
     )
     # The fast path fuses splitting into the single whole-board resize, so there

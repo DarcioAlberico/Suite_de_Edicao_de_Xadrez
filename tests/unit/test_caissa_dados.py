@@ -7,6 +7,7 @@ temporarias e arquivos de mentira -- o que importa e a semantica da fusao, nao o
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -121,6 +122,7 @@ def test_tessdata_por_livro_substitui_mas_so_onde_ha_tessdata(raizes: tuple[Path
     origem, destino = raizes
     _png(origem / "models/tessdata/livros/x/caissa_eng.traineddata", b"v2")
     _png(destino / "models/tessdata/livros/x/caissa_eng.traineddata", b"v1")
+    _idade(destino / "models/tessdata/livros/x/caissa_eng.traineddata", 1_600_000_000)
 
     caissa_dados.importar(origem, destino, gravar=True)
     assert (destino / "models/tessdata/livros/x/caissa_eng.traineddata").read_bytes() == b"v2"
@@ -140,3 +142,48 @@ def test_mesma_pasta_e_erro(tmp_path: Path) -> None:
 def test_origem_inexistente_e_erro(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="nao existe"):
         caissa_dados.importar(tmp_path / "nada", tmp_path)
+
+
+def _idade(caminho: Path, quando: int) -> None:
+    os.utime(caminho, (quando, quando))
+
+
+def test_tessdata_mais_novo_no_destino_fica_e_o_relatorio_diz(raizes: tuple[Path, Path]) -> None:
+    origem, destino = raizes
+    arquivo = "models/tessdata/livros/x/caissa_eng.traineddata"
+    _png(origem / arquivo, b"antigo")
+    _png(destino / arquivo, b"treinado aqui")
+    _idade(origem / arquivo, 1_600_000_000)
+
+    relatorio = caissa_dados.importar(origem, destino, gravar=True)
+
+    assert (destino / arquivo).read_bytes() == b"treinado aqui"
+    assert any(arquivo in linha and "mais novo" in linha for linha in relatorio.linhas)
+    assert relatorio.diferentes == [arquivo]
+
+
+def test_livros_json_funde_por_livro_e_o_treino_mais_novo_vence(raizes: tuple[Path, Path]) -> None:
+    origem, destino = raizes
+
+    def registro(raiz: Path, *livros: tuple[str, str, str]) -> None:
+        alvo = raiz / "models/tessdata/livros.json"
+        alvo.parent.mkdir(parents=True, exist_ok=True)
+        corpo = {"version": 1, "books": [
+            {"fingerprint": f, "document": f, "trained_at": t, "note": n} for f, t, n in livros]}
+        alvo.write_text(json.dumps(corpo), encoding="utf-8")
+
+    registro(origem, ("a", "2026-01-01", "origem"), ("b", "2026-03-01", "origem"),
+             ("c", "2026-01-01", "origem"))
+    registro(destino, ("a", "2026-02-01", "destino"), ("b", "2026-02-01", "destino"),
+             ("d", "2026-01-01", "destino"))
+    antes = (destino / "models/tessdata/livros.json").read_text(encoding="utf-8")
+
+    caissa_dados.importar(origem, destino, gravar=False)
+    assert (destino / "models/tessdata/livros.json").read_text(encoding="utf-8") == antes
+
+    relatorio = caissa_dados.importar(origem, destino, gravar=True)
+    fundido = json.loads((destino / "models/tessdata/livros.json").read_text(encoding="utf-8"))
+    assert {livro["fingerprint"]: livro["note"] for livro in fundido["books"]} == {
+        "a": "destino", "b": "origem", "c": "origem", "d": "destino"}
+    assert fundido["version"] == 1
+    assert any("livros.json" in linha and "2 livro(s)" in linha for linha in relatorio.linhas)

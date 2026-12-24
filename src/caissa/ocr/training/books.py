@@ -37,6 +37,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from caissa.core.atomic import write_text_atomically
+
 if TYPE_CHECKING:
     from .tesseract_finetune import FineTuneReport
 
@@ -93,7 +95,31 @@ def book_slug(document: str, limit: int = 40) -> str:
 
 
 def book_dir(root: Path | str, document: str) -> Path:
-    return Path(root) / BOOKS_DIR / book_slug(document)
+    """The book's own folder: its cipher, its profile and its model live there.
+
+    A title longer than the slug's limit is cut, and two volumes of one work cut to the same
+    name: the second book erased the first one's cipher.  A cut name carries a hash of the
+    whole title.  A folder from before the hash stays with the book whose files are in it.
+    """
+    books = Path(root) / BOOKS_DIR
+    slug = book_slug(document)
+    if slug == book_slug(document, limit=len(document) + 1):
+        return books / slug
+    if _owner(books / slug) == document:
+        return books / slug
+    return books / f"{slug}_{hashlib.sha256(document.encode('utf-8')).hexdigest()[:8]}"
+
+
+def _owner(folder: Path) -> str | None:
+    """The document the cipher or the profile in ``folder`` says it belongs to."""
+    for name in ("cipher.json", "perfil.json"):
+        try:
+            data = json.loads((folder / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("document"):
+            return str(data["document"])
+    return None
 
 
 @dataclass(slots=True)
@@ -204,14 +230,13 @@ class BookRegistry:
         return self.path.parent
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": 1,
             "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "books": [b.as_dict() for b in sorted(self.books.values(), key=lambda b: b.document)],
         }
-        self.path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        write_text_atomically(
+            self.path, json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
         )
 
     def register(self, book: BookModel) -> None:

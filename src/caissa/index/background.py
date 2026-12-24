@@ -209,9 +209,10 @@ class BackgroundIndexer:
                     self._current = ""
                 self._emit_progress()
                 return
-            except OSError as error:
+            except Exception as error:  # noqa: BLE001 - whatever a broken book raises
                 # A source that vanished or cannot be read fails alone.  One bad
-                # book must not stop a library from indexing.
+                # book must not stop a library from indexing, and each reader has its
+                # own way to refuse a file (MuPDF's error is a RuntimeError).
                 self._index.mark_failed(source.uri, str(error))
                 with self._lock:
                     self._done += 1

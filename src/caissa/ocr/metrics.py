@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from caissa.notation.nag_table import MOVE_SUFFIX_CHARS
 
 from .quality import levenshtein
+from .types import rect_iou
 
 __all__ = [
     "CalibrationReport",
@@ -263,7 +264,7 @@ def region_prf(truth_boxes: Sequence[tuple[float, float, float, float]],
     pairs: list[tuple[float, int, int]] = []
     for i, t in enumerate(truth_boxes):
         for j, h in enumerate(hypothesis_boxes):
-            iou = _iou(t, h)
+            iou = rect_iou(t, h)
             if iou >= iou_threshold:
                 pairs.append((-iou, i, j))
     pairs.sort()
@@ -281,19 +282,6 @@ def region_prf(truth_boxes: Sequence[tuple[float, float, float, float]],
     f1 = (2 * precision * recall / (precision + recall)
           if precision + recall else 0.0)
     return precision, recall, f1
-
-
-def _iou(a: tuple[float, float, float, float],
-         b: tuple[float, float, float, float]) -> float:
-    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
-    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
-    if x1 <= x0 or y1 <= y0:
-        return 0.0
-    inter = (x1 - x0) * (y1 - y0)
-    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
-    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
-    union = area_a + area_b - inter
-    return inter / union if union > 0 else 0.0
 
 
 # --------------------------------------------------------------------------- #

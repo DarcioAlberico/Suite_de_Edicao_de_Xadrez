@@ -45,6 +45,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from caissa.ui.audit.capture import _preparar
+
 #: O venv do tronco é 3.10: sem `datetime.UTC`.
 UTC = timezone.utc  # noqa: UP017 - o venv do tronco é 3.10
 TRONCO = Path(r"C:\Python-Chess2\ChessVisionOFF_Puro")
@@ -149,16 +151,6 @@ def veredito(medidas: Iterable[Mapping[str, Any]]) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _preparar(caminho_do_tronco: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pasta_de_fontes = Path(r"C:\Windows\Fonts")
-    if pasta_de_fontes.is_dir():
-        os.environ.setdefault("QT_QPA_FONTDIR", str(pasta_de_fontes))
-    fonte = str(caminho_do_tronco / "src")
-    if fonte not in sys.path:
-        sys.path.insert(0, fonte)
-
-
 def medir_a_fita(cromo: Any, *, arranjo: str, largura: int, sabotagem: str = "") -> Medida:
     """A fita montada, lida: botões, cabeçalhos, hit. `sabotagem` mexe na janela montada."""
     from chess_diagram_ocr.ui import medidas_da_fita
@@ -215,7 +207,11 @@ def medir_uma_passada(
     from PyQt6.QtWidgets import QApplication
 
     from caissa.ui.audit import teclado
-    from caissa.ui.audit.capture import aguardar_a_folha, estado_de_medicao, impor_a_fonte_do_produto
+    from caissa.ui.audit.capture import (
+        aguardar_a_folha,
+        estado_de_medicao,
+        impor_a_fonte_do_produto,
+    )
 
     politica_de_escala()
     aplicacao = QApplication.instance() or QApplication(sys.argv[:1])

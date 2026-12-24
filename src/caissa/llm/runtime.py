@@ -709,13 +709,9 @@ def _configured(env: Mapping[str, str] | None = None) -> tuple[bool, str, str]:
     except Exception as exc:  # noqa: BLE001 - optional subsystem, never fatal
         logger.debug("configuracao de LLM indisponivel (%s); usando padroes", exc)
 
-    # Both spellings are honoured, and the double-underscore one is the one to
-    # prefer: `caissa.core.config` maps `CAISSA_LLM__ENABLED` onto
-    # `llm.enabled`, and *rejects* the single-underscore name as an unknown
-    # option. Measured in F11 cycle 2: a run started with `CAISSA_LLM_ENABLED=1`
-    # got a working LLM and a broken `get_config()`, which silently took the
-    # audit log with it. Accepting the correct name here is what lets a caller
-    # enable the subsystem without breaking the configuration around it.
+    # Both spellings are honoured: `caissa.core.config` maps
+    # `CAISSA_LLM__ENABLED` onto `llm.enabled`, and leaves the
+    # single-underscore name to this module (`CONTROL_ENV_VARS`).
     for name in ("CAISSA_LLM_ENABLED", "CAISSA_LLM__ENABLED"):
         if raw := environ.get(name):
             enabled = raw.strip().lower() in {"1", "true", "yes", "on", "sim"}

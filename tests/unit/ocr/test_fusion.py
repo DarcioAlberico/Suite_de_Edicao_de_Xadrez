@@ -158,7 +158,7 @@ def test_an_abstained_anchor_comes_out_of_the_fusion_as_review_at_most():
     abstained = RegionDecision(Decision.ABSTAINED, 0.47, 0.78, 0.55, ("baixo",))
     accepted = RegionDecision(Decision.ACCEPTED, 0.95, 0.78, 0.55, ())
     fused = fuse_candidates([
-        (reading("tesseract", "G\e4 Kf3", 0.5), 0.47, abstained),
+        (reading("tesseract", "G\\e4 Kf3", 0.5), 0.47, abstained),
         (reading("mock_b", "Nxe4 Kf3", 0.99), 0.95, accepted),
         (reading("mock_c", "Nxe4 Kf3", 0.99), 0.95, accepted),
     ], lang="eng", never_anchor=frozenset({"mock_b", "mock_c"}))

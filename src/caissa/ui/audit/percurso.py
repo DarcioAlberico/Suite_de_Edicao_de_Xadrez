@@ -56,8 +56,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from caissa.ui.audit.capture import _preparar
+
 TRONCO = Path(__file__).resolve().parents[4] / "ChessVisionOFF_Puro"
-PASTA_DE_FONTES = r"C:\Windows\Fonts"
 
 TETO_DE_ACOES = 6
 FRACAO_DO_CANCELAMENTO = 0.3
@@ -120,15 +121,6 @@ class Percurso:
             and self.trilho.get("aprendeu") is not False
             and bool(self.epubcheck.get("ok"))
         )
-
-
-def _preparar(caminho_do_tronco: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    if Path(PASTA_DE_FONTES).is_dir():
-        os.environ.setdefault("QT_QPA_FONTDIR", PASTA_DE_FONTES)
-    fonte = str(caminho_do_tronco / "src")
-    if fonte not in sys.path:
-        sys.path.insert(0, fonte)
 
 
 def _paginas(texto: str, total: int) -> tuple[int, ...]:
@@ -920,10 +912,9 @@ def _corrigir_pelo_teclado(  # noqa: PLR0913 - o fecho do fluxo `casa`, com o qu
     pagina: int, sabotar: str, temporaria: Any,
 ) -> dict[str, Any]:
     """A mesma correção só com teclas (C8): foco no tabuleiro, `Tab` até a casa, a letra da peça."""
+    from chess_diagram_ocr.ui import board_edit
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
-
-    from chess_diagram_ocr.ui import board_edit
 
     painel = janela.painel
     tabuleiro = painel.tabuleiro
@@ -1045,22 +1036,16 @@ def _relatorio_da_casa(
     }
 
 
-def tabela_da_casa(relatorio: dict[str, Any]) -> str:
-    amostra = relatorio["amostra"]
-    linhas = [
-        relatorio["portao"],
-        f"Livro: {Path(amostra['pdf']).name}, pagina {amostra['pagina']}"
-        + (f"  [sabotagem: {relatorio['sabotagem']}]" if relatorio["sabotagem"] else ""),
-        "",
-        "  preparacao (nao conta):",
-    ]
+def linhas_da_medicao(relatorio: dict[str, Any], titulo_das_acoes: str) -> list[str]:
+    """A preparacao, as acoes, os detalhes e as notas: o corpo das tabelas de percurso."""
+    linhas: list[str] = []
     for a in relatorio["preparacao"]:
         marca = "ok" if a["ok"] else "!!"
         linhas.append(
             f"    {marca} {a['nome']:<52} [{a['comando']:<18}] "
             f"{a['espera_ms']:8.0f} ms  {a['resultado']}"
         )
-    linhas.append("  acoes:")
+    linhas.append(titulo_das_acoes)
     for a in relatorio["acoes"]:
         marca = "ok" if a["ok"] and a["comando"] else "!!"
         linhas.append(
@@ -1072,6 +1057,19 @@ def tabela_da_casa(relatorio: dict[str, Any]) -> str:
         linhas.append("")
         linhas.append("  " + ", ".join(f"{k}={v}" for k, v in d.items()))
     linhas.extend(f"  nota: {nota}" for nota in relatorio["notas"])
+    return linhas
+
+
+def tabela_da_casa(relatorio: dict[str, Any]) -> str:
+    amostra = relatorio["amostra"]
+    linhas = [
+        relatorio["portao"],
+        f"Livro: {Path(amostra['pdf']).name}, pagina {amostra['pagina']}"
+        + (f"  [sabotagem: {relatorio['sabotagem']}]" if relatorio["sabotagem"] else ""),
+        "",
+        "  preparacao (nao conta):",
+    ]
+    linhas += linhas_da_medicao(relatorio, "  acoes:")
     linhas.append(
         f"\n  Veredito: {relatorio['veredito']} "
         f"({len(relatorio['acoes'])} acoes, teto {TETO_DE_ACOES_DA_CASA})"

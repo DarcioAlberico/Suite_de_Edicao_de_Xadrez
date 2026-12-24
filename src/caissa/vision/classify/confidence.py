@@ -35,6 +35,8 @@ from typing import Any
 
 import numpy as np
 
+from caissa.core.atomic import write_text_atomically
+
 __all__ = [
     "FEATURE_NAMES",
     "DiagramConfidence",
@@ -180,13 +182,11 @@ class DiagramConfidence:
     def save(self, path: Path | str, *, note: str = "") -> Path:
         from datetime import UTC, datetime
 
-        file = Path(path)
-        file.parent.mkdir(parents=True, exist_ok=True)
         data = self.as_dict()
         data["note"] = note or self.note
         data["fitted_at"] = datetime.now(UTC).isoformat(timespec="seconds")
-        file.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-        return file
+        return write_text_atomically(
+            path, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
 
 
 def fit_logistic(x: np.ndarray, y: np.ndarray, *, l2: float = 1.0,

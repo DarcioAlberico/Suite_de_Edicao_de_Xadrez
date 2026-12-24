@@ -33,12 +33,14 @@ about this writer.
 from __future__ import annotations
 
 import json
-import re
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
+import chess
+
+from caissa.core.atomic import write_text_atomically
 from caissa.core.model import (
     Block,
     Callout,
@@ -83,6 +85,7 @@ from caissa.core.model import (
     Subscript,
     Superscript,
     Table,
+    TableCell,
     TableOfContents,
     Text,
     ThematicBreak,
@@ -91,7 +94,18 @@ from caissa.core.model import (
     document_to_payload,
     tag_of,
 )
-from caissa.export.base import ExportContext, Exporter, ExportOptions, ExportResult
+from caissa.export.base import (
+    ExportContext,
+    Exporter,
+    ExportOptions,
+    ExportResult,
+    cell_columns,
+    game_heading,
+    note_markers,
+    solution_of,
+    substitute,
+    unsupported,
+)
 from caissa.export.diagrams import DiagramRenderer
 from caissa.export.profiles import LATEX_PROFILE
 from caissa.export.text import game_to_pgn, inline_plain_text, nag_symbol, render_move
@@ -172,27 +186,42 @@ error, not a missing glyph. The figurines have to become the package's own
 commands before they reach the file.
 """
 
+_GLYPH_MACRO: dict[str, str] = {
+    **{char: f"\\sym{name}{{}}" for char, name in _FIGURINE_MACRO.items()},
+    "\u25a1": "\\onlymove{}",
+    "\u221e": "\\unclear{}",
+    "\u2a72": "\\wbetter{}",
+    "\u2a71": "\\bbetter{}",
+    "\u2213": "\\bupperhand{}",
+    "\u2a00": "\\zugzwang{}",
+    "\u27f3": "\\devadvantage{}",
+    "\u21c6": "\\counterplay{}",
+    "\u2a01": "\\timelimit{}",
+    "\u2206": "\\withidea{}",
+    "\u2207": "\\ensuremath{\\nabla}",
+    "\u2313": "\\betteris{}",
+    "\u2264": "\\ensuremath{\\leq}",
+}
+"""The figurines, and the signs ``nag_symbol`` prints that ``inputenc`` refuses.
+
+The other signs it prints (``\u00b1``, ``\u2191``, ``\u2192``, ``\u00a9``) compile as they are.
+"""
+
 
 def _figurines_to_macros(text: str) -> str:
-    """Replace Unicode chess glyphs with ``chessfss`` commands.
+    """Replace the chess glyphs and signs ``inputenc`` refuses with commands.
 
     Args:
         text: Already-escaped LaTeX text.
 
     Returns:
-        The text with every figurine drawn by the chess font.
+        The text with every figurine and sign drawn by a font that has it.
     """
-    if not any(char in _FIGURINE_MACRO for char in text):
-        return text
-    return "".join(
-        (
-            f"\\sym{_FIGURINE_MACRO[char]}{{}}"
-            if char in _FIGURINE_MACRO
-            else char
-        )
-        for char in text
-    )
+    return "".join(_GLYPH_MACRO.get(char, char) for char in text)
 
+
+_LINE_CHARS = 70
+"""About how many characters fit in a line of the page: a cell with more than its share wraps."""
 
 _CELL_SPEC: dict[str, str] = {
     "left": "l",
@@ -245,6 +274,7 @@ class LatexExporter(Exporter):
         self._context = context
         self._diagrams = DiagramRenderer(context)
         self._notes: list[Footnote | Endnote] = []
+        self._note_markers = note_markers(document)
         self._in_cell = 0
 
         settings = tex.LatexOptions(
@@ -276,16 +306,15 @@ class LatexExporter(Exporter):
         text = _with_extra_packages(project.render())
         if context.options.embed_ir:
             text = text + "\n" + _sidecar(document)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(text, encoding="utf-8")
+        write_text_atomically(destination, text)
         context.count("bytes", len(text.encode("utf-8")))
 
         artifacts = [destination]
         if getattr(options, "write_makefile", True):
             makefile = destination.parent / "Makefile"
-            makefile.write_text(
+            write_text_atomically(
+                makefile,
                 tex.makefile(destination.name, engine=getattr(options, "engine", "pdflatex")),
-                encoding="utf-8",
             )
             artifacts.append(makefile)
         engine = tex.tex_available(getattr(options, "engine", "pdflatex"))
@@ -397,8 +426,13 @@ class LatexExporter(Exporter):
         # is uppercased. A ``\chessboard[setfen=...]`` that goes through that
         # comes out as ``SETFEN`` and stops the compiler. The optional argument
         # is LaTeX's own answer: plain text travels, the real title stays put.
-        short = tex.escape_latex(
-            node.toc_text or inline_plain_text(node.content, self._context.document)
+        # A chess glyph still needs its macro there, which a PDF bookmark cannot
+        # hold: ``\\texorpdfstring`` leaves it out of the bookmark alone.
+        short = "".join(
+            f"\\texorpdfstring{{{_GLYPH_MACRO[char]}}}{{}}" if char in _GLYPH_MACRO else char
+            for char in tex.escape_latex(
+                node.toc_text or inline_plain_text(node.content, self._context.document)
+            )
         )
         optional = f"[{short}]" if star == "" and short else ""
         return f"\\{command}{star}{optional}{{{body}}}{label}"
@@ -459,39 +493,32 @@ class LatexExporter(Exporter):
         return f"\\[\n{body}\n\\]"
 
     def _block_table(self, node: Table) -> str:
-        columns = node.column_count or (
-            max((len(row.cells) for row in node.rows), default=1)
+        grid = cell_columns(node)
+        columns = max(
+            node.column_count, *(column + cell.col_span for row in grid for column, cell in row), 1
         )
-        spec = "|" + "l|" * columns
-        parts = [f"\\begin{{tabular}}{{{spec}}}", "\\hline"]
-        for row in node.rows:
+        parts = [f"\\begin{{tabular}}{{|{'l|' * columns}}}", "\\hline"]
+        # Each tall cell still open: the rows it has left and its width, by column.
+        tall: dict[int, tuple[int, int]] = {}
+        for number, (row, placed) in enumerate(zip(node.rows, grid, strict=True), start=1):
             self._context.count("nodes")
             self._context.audit_node_fields(row)
-            cells = []
-            for cell in row.cells:
-                self._context.count("nodes")
-                self._context.audit_node_fields(cell)
-                # A table cell is LR mode: an alignment *environment* inside one
-                # stops the compiler dead with "Not allowed in LR mode". LaTeX's
-                # own answer is the column specifier, so the cell's alignment
-                # goes there instead.
-                self._in_cell += 1
-                try:
-                    body = " ".join(self.block(child) for child in cell.content)
-                finally:
-                    self._in_cell -= 1
-                spec = _CELL_SPEC.get(
-                    cell.alignment.value if cell.alignment else "left", "l"
-                )
-                if cell.col_span > 1 or spec != "l":
-                    body = f"\\multicolumn{{{cell.col_span}}}{{|{spec}|}}{{{body}}}"
+            # A tall cell is written in its first row; below it goes an empty one,
+            # as wide, so the later cells stay in their own columns.
+            cells = {
+                column: (width, f"\\multicolumn{{{width}}}{{|l|}}{{}}" if width > 1 else "")
+                for column, (_, width) in tall.items()
+            }
+            tall = {column: (left - 1, width) for column, (left, width) in tall.items() if left > 1}
+            for column, cell in placed:
+                cells[column] = (cell.col_span, self._table_cell(cell, columns))
                 if cell.row_span > 1:
                     self._context.audit_feature(
                         "table_spans", node=cell, original=f"rowspan={cell.row_span}"
                     )
-                cells.append(body)
-            parts.append(" & ".join(cells) + " \\\\")
-            parts.append("\\hline")
+                    tall[column] = (cell.row_span - 1, cell.col_span)
+            parts.append(_table_row(cells) + " \\\\")
+            parts.append("\\hline" if number == len(node.rows) else _rule_below(tall, columns))
         parts.append("\\end{tabular}")
         table = "\n".join(parts)
         if node.caption:
@@ -501,6 +528,40 @@ class LatexExporter(Exporter):
                 + f"\n\\caption{{{self.inlines(node.caption)}}}\n\\end{{table}}"
             )
         return table
+
+    def _table_cell(self, cell: TableCell, columns: int) -> str:
+        """One cell of a table.
+
+        Args:
+            cell: The cell.
+            columns: How many columns the table has.
+
+        Returns:
+            The LaTeX between two ``&``.
+        """
+        self._context.count("nodes")
+        self._context.audit_node_fields(cell)
+        # A table cell is LR mode: an alignment *environment* inside one
+        # stops the compiler dead with "Not allowed in LR mode". LaTeX's
+        # own answer is the column specifier, so the cell's alignment
+        # goes there instead.
+        self._in_cell += 1
+        try:
+            body = " ".join(self.block(child) for child in cell.content)
+        finally:
+            self._in_cell -= 1
+        spec = _CELL_SPEC.get(cell.alignment.value if cell.alignment else "left", "l")
+        if "\\\\\n" in body or len(body) * columns > _LINE_CHARS * cell.col_span:
+            # In LR mode a break would end the row, and a long text would run off the
+            # page; a paragraph box has lines.
+            align = {"c": "\\centering", "r": "\\raggedleft"}.get(spec, "\\raggedright")
+            body = (
+                f"\\parbox[t]{{\\dimexpr\\linewidth*{cell.col_span}/{columns}"
+                f"-2\\tabcolsep\\relax}}{{{align} {body}\\strut}}"
+            )
+        if cell.col_span > 1 or spec != "l":
+            body = f"\\multicolumn{{{cell.col_span}}}{{|{spec}|}}{{{body}}}"
+        return body
 
     def _block_figure(self, node: Figure) -> str:
         body = self.blocks(node.content)
@@ -514,14 +575,23 @@ class LatexExporter(Exporter):
         self._context.count("diagrams")
         marks = tuple(self._diagrams._marks_for(node))
         caption = self.inlines(node.caption) if node.caption else None
-        return tex.diagram_block(
+        if node.label:
+            # The label stands for the number, but the diagram is still counted.
+            step = "" if node.number is None else "\\refstepcounter{diagrama}"
+            label = f"{step}\\textbf{{{_prose(node.label)}}}"
+            caption = f"{label} \\quad {caption}" if caption else label
+        board = tex.diagram_block(
             node.fen,
-            caption=caption,
-            number=node.number is not None,
+            caption_tex=caption,
+            number=node.number is not None and not node.label,
             marks=marks,
             inverse=node.orientation == "black",
             stipulation=node.stipulation,
         )
+        solution = solution_of(node)
+        if solution is None:
+            return board
+        return f"{board}\n{self._block_game_score(solution)}"
 
     def _block_image_block(self, node: ImageBlock) -> str:
         self._context.audit_feature("images", node=node, original=node.resource)
@@ -571,8 +641,9 @@ class LatexExporter(Exporter):
     def _block_game_score(self, node: GameScore) -> str:
         """A game as ``\\newchessgame`` plus ``\\mainline``: the moves stay text."""
         self._context.count("games")
-        moves = _mainline_text(node)
-        if moves and not _is_playable(moves, node.initial_fen):
+        heading = self._game_heading(node)
+        board = _starting_board(node.initial_fen)
+        if board is None or not _replays(node.children, board):
             # ``\\mainline`` hands the moves to xskak, which replays them on a
             # real board and stops the compiler dead on the first one it cannot
             # make. A game that does not replay is still worth printing; it just
@@ -590,20 +661,128 @@ class LatexExporter(Exporter):
                     "sem tabuleiro que a acompanhe."
                 ),
             )
-            body = tex.escape_latex(moves)
-            return f"\\begin{{quote}}\\texttt{{{body}}}\\end{{quote}}"
-        parts = [tex.newgame(node.initial_fen if node.initial_fen else None)]
-        if moves:
-            parts.append(tex.mainline(moves))
-        parts.extend(
-            tex.variation(line)
-            for line in _variation_lines(node)
-            if _is_playable(line, node.initial_fen)
-        )
+            moves = _typed_moves(node, show_result=node.render.show_result)
+            return "\n".join([*heading, f"\\begin{{quote}}{moves}\\end{{quote}}"])
+        parts = [*heading, tex.newgame(node.initial_fen if node.initial_fen else None)]
+        if node.initial_comment.strip():
+            parts.append(_prose(node.initial_comment))
+        parts.extend(self._game_line(node.children, board, tex.mainline))
+        if node.render.show_result:
+            parts.append(node.result)
         return "\n".join(parts)
 
+    def _game_heading(self, node: GameScore) -> list[str]:
+        """The title, the players and the event, as far as the game knows them.
+
+        Args:
+            node: The game.
+
+        Returns:
+            One LaTeX piece, or none.
+        """
+        body = "\\\\ ".join(_prose(line) for line in game_heading(node))
+        if not body:
+            return []
+        return [f"\\textbf{{{body}}}" if self._in_cell else f"\\gameheading{{{body}}}"]
+
+    def _game_line(
+        self, children: Sequence[MoveNode], board: chess.Board, command: Callable[[str], str]
+    ) -> list[str]:
+        r"""Set one line of a game, with comments and side lines where they stand.
+
+        ``\mainline`` carries moves and NAGs and nothing else, so a comment or a
+        variation closes the segment and the line is resumed after it. ``xskak``
+        keeps the position between segments. The move numbers come from the
+        board, because a number that disagrees with it is a compile error.
+
+        Args:
+            children: Continuations that replay on ``board``; ``children[0]`` is
+                the line itself.
+            board: The position before them. It is played forward.
+            command: ``tex.mainline`` or ``tex.variation``.
+
+        Returns:
+            The LaTeX pieces, in reading order.
+        """
+        parts: list[str] = []
+        segment: list[str] = []
+
+        def close() -> None:
+            if segment:
+                parts.append(command(" ".join(segment)))
+                segment.clear()
+
+        while children:
+            node = children[0]
+            self._audit_move(node)
+            if node.comment_before.strip():
+                close()
+                parts.append(_prose(node.comment_before))
+            branch = board.copy(stack=False)
+            if board.turn == chess.WHITE:
+                segment.append(f"{board.fullmove_number}.")
+            elif not segment:
+                segment.append(f"{board.fullmove_number}...")
+            move = board.parse_san(node.san)
+            segment.append(board.san(move))
+            board.push(move)
+            segment.extend(_nag_token(nag) for nag in node.nags)
+            if node.comment_after.strip():
+                close()
+                parts.append(_prose(node.comment_after))
+            for alternative in children[1:]:
+                close()
+                parts.append(self._variation(alternative, branch))
+            children = node.children
+        close()
+        return parts
+
+    def _variation(self, node: MoveNode, branch: chess.Board) -> str:
+        """Set one side line, checked from the position it branches off.
+
+        Args:
+            node: The first move of the side line.
+            branch: The position before it.
+
+        Returns:
+            The LaTeX, in parentheses.
+        """
+        if _replays((node,), branch):
+            line = self._game_line((node,), branch.copy(stack=False), tex.variation)
+            return "(" + "\n".join(line) + ")"
+        self._context.degrade(
+            substitute(
+                "Os lances desta variante nao sao jogaveis a partir da posicao em que ela "
+                "se abre; foi gravada como texto, sem o \\variation do xskak.",
+                "texto monoespacado",
+            ),
+            prop="game_score.variation",
+            node=node,
+            original=node.san,
+        )
+        return f"({_typed_moves(GameScore(children=(node,)), show_result=False)})"
+
+    def _audit_move(self, node: MoveNode) -> None:
+        """Record what a move carries and ``xskak`` has nowhere to print.
+
+        Args:
+            node: The move about to be written.
+        """
+        for name in ("clock", "evaluation", "arrows", "highlights", "emphasis"):
+            value = getattr(node, name)
+            if value:
+                self._context.degrade(
+                    unsupported("O \\mainline so carrega lances e NAGs; este dado ficou fora."),
+                    prop=f"move_node.{name}",
+                    node=node,
+                    original=value,
+                )
+
     def _block_footnote(self, node: Footnote) -> str:
-        return f"\\footnote{{{self.blocks(node.content)}}}"
+        # The call stands in the text, so the note prints that mark and no other.
+        marker = tex.escape_latex(self._note_markers[node.ref])
+        body = self.blocks(node.content)
+        return f"{{\\renewcommand{{\\thefootnote}}{{{marker}}}\\footnotetext{{{body}}}}}"
 
     def _block_endnote(self, node: Endnote) -> str:
         self._notes.append(node)
@@ -649,8 +828,11 @@ class LatexExporter(Exporter):
     def _endnotes(self) -> str:
         """Render the collected endnotes as a final section."""
         parts = ["\\section*{Notas}", "\\begin{enumerate}"]
-        for note in self._notes:
-            parts.append(f"  \\item {self.blocks(note.content)}")
+        # Every body before the sort: a note may stand inside another.
+        printed = [(note.ref, self.blocks(note.content)) for note in self._notes]
+        order = list(self._note_markers)
+        for ref, body in sorted(printed, key=lambda item: order.index(item[0])):
+            parts.append(f"  \\item[{{{tex.escape_latex(self._note_markers[ref])}}}] {body}")
         parts.append("\\end{enumerate}")
         return "\n".join(parts)
 
@@ -734,7 +916,7 @@ class LatexExporter(Exporter):
         return _figurines_to_macros(tex.escape_latex(nag_symbol(node.nag)))
 
     def _inline_note_ref(self, node: NoteRef) -> str:
-        return f"\\textsuperscript{{{tex.escape_latex(node.marker or node.ref)}}}"
+        return f"\\textsuperscript{{{tex.escape_latex(self._note_markers[node.ref])}}}"
 
     def _inline_inline_diagram(self, node: InlineDiagram) -> str:
         self._context.count("diagrams")
@@ -830,86 +1012,138 @@ def _aligned(body: str, props: Any) -> str:
     return f"\\begin{{{environment}}}\n{body}\n\\end{{{environment}}}"
 
 
-def _is_playable(moves: str, initial_fen: str | None) -> bool:
-    """Whether ``xskak`` will manage to replay this move text.
+def _table_row(cells: Mapping[int, tuple[int, str]]) -> str:
+    """The cells of one row, with an empty one in every column nobody fills.
 
-    ``\\mainline`` is not a formatting command: it plays the moves on a board so
-    that ``\\chessboard`` can show the position afterwards. A move it cannot
+    Args:
+        cells: The width and the LaTeX of each cell, by column.
+
+    Returns:
+        The row, without the line end that closes it.
+    """
+    pieces: list[str] = []
+    end = 0
+    for column, (width, body) in sorted(cells.items()):
+        pieces.extend([""] * (column - end))
+        pieces.append(body)
+        end = column + width
+    return " & ".join(pieces)
+
+
+def _rule_below(tall: Mapping[int, tuple[int, int]], columns: int) -> str:
+    """The rule under a row, open where a tall cell goes through it.
+
+    Args:
+        tall: The rows left and the width of each open cell, by column.
+        columns: How many columns the table has.
+
+    Returns:
+        The LaTeX; empty when tall cells take the whole width.
+    """
+    if not tall:
+        return "\\hline"
+    covered = {
+        column for start, (_, width) in tall.items() for column in range(start, start + width)
+    }
+    return "".join(
+        f"\\cline{{{column + 1}-{column + 1}}}"
+        for column in range(columns)
+        if column not in covered
+    )
+
+
+def _starting_board(initial_fen: str | None) -> chess.Board | None:
+    """The position a game starts from.
+
+    Args:
+        initial_fen: Its FEN, if it is not the usual array.
+
+    Returns:
+        The board, or ``None`` when the FEN cannot be read.
+    """
+    try:
+        return chess.Board(initial_fen) if initial_fen else chess.Board()
+    except ValueError:
+        return None
+
+
+def _replays(children: Sequence[MoveNode], board: chess.Board) -> bool:
+    r"""Whether ``xskak`` will manage to replay this line.
+
+    ``\mainline`` is not a formatting command: it plays the moves on a board so
+    that ``\chessboard`` can show the position afterwards. A move it cannot
     make is a *compile error*, not a rendering glitch, so the question has to be
     asked before the macro is written.
 
     Args:
-        moves: The SAN move text, without headers or result.
-        initial_fen: The position the game starts from, if it is not the usual
-            one.
+        children: Continuations; only ``children[0]`` and its main line are
+            asked about, because each side line answers for itself.
+        board: The position before them, left as it is.
 
     Returns:
-        ``True`` when every move is legal in turn.
+        ``True`` when every move is legal in turn. A null move is not a move
+        ``xskak`` can make.
     """
-    import chess
-
-    try:
-        board = chess.Board(initial_fen) if initial_fen else chess.Board()
-    except ValueError:
-        return False
-    for token in moves.replace("...", " ").split():
-        if token[0].isdigit() and token.rstrip(".").isdigit():
-            continue
+    board = board.copy(stack=False)
+    while children:
         try:
-            board.push_san(token)
-        except (ValueError, AssertionError):
+            move = board.parse_san(children[0].san)
+        except ValueError:
             return False
+        if not move:
+            return False
+        board.push(move)
+        children = children[0].children
     return True
 
 
-def _mainline_text(score: GameScore) -> str:
-    """Render a game's main line as ``xskak`` move text.
+_XSKAK_NAGS = frozenset(
+    {*range(1, 9), *range(10, 48), 70, 71, 74, 75, 86, 87, 90, 91, 94, 95, 98, 99}
+    | {*range(130, 141), 142, 145, 146}
+)
+"""The NAGs ``xskak-nagdef.sty`` has a sign for. It prints *nothing* for the others."""
+
+
+def _nag_token(nag: int) -> str:
+    r"""One NAG as ``\mainline`` takes it, after the move and a space.
 
     Args:
-        score: The game.
+        nag: The glyph number.
 
     Returns:
-        The move text, without headers or result.
+        ``$n`` when ``xskak`` draws it, otherwise the code as literal text.
     """
-    pgn = game_to_pgn(score, include_headers=False)
-    body = re.sub(r"\([^()]*\)", "", pgn)
-    body = re.sub(r"\{[^{}]*\}", "", body)
-    body = re.sub(r"\$\d+", "", body)
-    body = re.sub(r"\s+", " ", body).strip()
-    for result in ("1-0", "0-1", "1/2-1/2", "*"):
-        if body.endswith(result):
-            body = body[: -len(result)].strip()
-            break
-    return body
+    return f"${nag}" if nag in _XSKAK_NAGS else f"\\xskakcomment{{\\${nag}}}"
 
 
-def _variation_lines(score: GameScore) -> list[str]:
-    """Collect the side lines, so they are not lost with the parentheses.
-
-    ``\\mainline`` cannot carry a variation, and dropping the parenthesised text
-    would delete analysis. Each variation becomes its own ``\\variation``.
+def _prose(comment: str) -> str:
+    """A PGN comment as running text.
 
     Args:
-        score: The game.
+        comment: The comment.
 
     Returns:
-        One move-text string per variation, outermost first.
+        The LaTeX.
     """
-    from dataclasses import replace
+    text = _figurines_to_macros(tex.escape_latex(comment.strip()))
+    # After ``\\newchessgame`` a bare ``[`` would open its optional argument.
+    return "{[}" + text[1:] if text.startswith("[") else text
 
-    lines: list[str] = []
 
-    def visit(node: MoveNode) -> None:
-        for index, child in enumerate(node.children):
-            if index:
-                text = _mainline_text(replace(score, children=(child,)))
-                if text:
-                    lines.append(text)
-            visit(child)
+def _typed_moves(score: GameScore, *, show_result: bool = True) -> str:
+    """A line ``xskak`` cannot replay, as the PGN it is.
 
-    for child in score.children:
-        visit(child)
-    return lines
+    Args:
+        score: The game; variations, comments and NAGs are printed too.
+        show_result: Keep the result token at the end.
+
+    Returns:
+        The LaTeX.
+    """
+    text = " ".join(game_to_pgn(score, include_headers=False).split())
+    if not show_result:
+        text = text.removesuffix(score.result).rstrip()
+    return f"\\texttt{{{_figurines_to_macros(tex.escape_latex(text))}}}"
 
 
 # --------------------------------------------------------------------------- #

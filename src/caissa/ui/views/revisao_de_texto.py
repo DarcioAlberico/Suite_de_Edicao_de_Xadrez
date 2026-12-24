@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import itertools
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -112,9 +112,10 @@ class ImportadorParaRevisao(QObject):
     estado = pyqtSignal(str)
     progresso = pyqtSignal(int, int)
     controles = pyqtSignal(bool)
-    terminou = pyqtSignal(object)
+    terminou = pyqtSignal(object, object)
+    """``(resultado, pdf)``: o PDF que foi lido, que pode já não ser o aberto."""
 
-    _acabou = pyqtSignal(object)
+    _acabou = pyqtSignal(object, object)
     _falhou = pyqtSignal(str)
     _avancou = pyqtSignal(int, int)
 
@@ -175,11 +176,11 @@ class ImportadorParaRevisao(QObject):
         except Exception as exc:  # noqa: BLE001 - shown to the reviewer, never lost
             self._falhou.emit(f"{type(exc).__name__}: {exc}")
             return
-        self._acabou.emit(result)
+        self._acabou.emit(result, pdf_path)
 
-    def _concluiu(self, result: Any) -> None:
+    def _concluiu(self, result: Any, pdf_path: Path) -> None:
         self._encerrar()
-        self.terminou.emit(result)
+        self.terminou.emit(result, pdf_path)
 
     def _deu_errado(self, detalhe: str) -> None:
         self._encerrar()
@@ -392,17 +393,15 @@ class PainelDeRevisaoDeTexto(QWidget):
         ``caissa.ui.audit.bloqueio`` caught lived in the labelling tab, which
         defers it until shown.
         """
-        self.pdf = pdf
-        if page_count is not None:
-            self.page_count = int(page_count)
-        else:
+        if page_count is None:
             try:
                 with open_pdf(pdf) as doc:
-                    self.page_count = doc.page_count
+                    page_count = doc.page_count
             except Exception as exc:  # noqa: BLE001 - said in the status, not raised at the window
-                self.page_count = 0
                 self._set_status(f"Não abriu {pdf.name}: {exc}")
                 return
+        self.pdf = pdf
+        self.page_count = int(page_count)
         self.doc_label.setText(f"{pdf.name} · {self.page_count} páginas")
         salva = self._fila_path()
         self.queue = None
@@ -463,13 +462,18 @@ class PainelDeRevisaoDeTexto(QWidget):
         alvo = Path(pdf) if pdf is not None else None
         if alvo is not None and alvo != self.pdf:
             self.abrir(alvo)
-        if self.pdf is None:
-            return False
+        if self.pdf is None or (alvo is not None and alvo != self.pdf):
+            return False  # o livro não abriu: o resultado não vai para o que ficou
         self._importado(result)
         return True
 
-    def _importado(self, result: Any) -> None:
+    def _importado(self, result: Any, pdf: Path | None = None) -> None:
         if self.pdf is None:
+            return
+        if pdf is not None and pdf != self.pdf:
+            self._set_status(
+                f"A importação de {pdf.name} terminou depois de o livro mudar; descartada."
+            )
             return
         anterior = self.queue
         self.queue = ReviewQueue.from_import(
@@ -547,13 +551,18 @@ class PainelDeRevisaoDeTexto(QWidget):
             self.table.blockSignals(False)
             self._on_table_select()
 
-    def _select_first_pending(self) -> None:
+    def _select_first_pending(self, depois: Sequence[str] = ()) -> None:
+        """The first pending item among ``depois``, else the first one listed."""
         if self.queue is None:
             return
         pending = {i.key for i in self.queue.pending()}
-        for row in range(self.table.rowCount()):
-            if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) in pending:
-                self._select_row(row)
+        rows = {
+            self.table.item(row, 0).data(Qt.ItemDataRole.UserRole): row
+            for row in range(self.table.rowCount())
+        }
+        for key in [*depois, *rows]:
+            if key in pending and key in rows:
+                self._select_row(rows[key])
                 return
         self.cartao.limpar("Nada pendente: todas as dúvidas foram decididas.")
 
@@ -637,10 +646,15 @@ class PainelDeRevisaoDeTexto(QWidget):
                 "Gravar edição exige um texto; para tirar a região, mantenha-a como imagem."
             )
             return False
-        self.queue.decide(self.current.key, action, text=text)
+        atual = self.current.key
+        ordem = [i.key for i in self._visible()]
+        posicao = ordem.index(atual) if atual in ordem else -1
+        self.queue.decide(atual, action, text=text)
         self._autosave()
         self._fill_table()
-        self._select_first_pending()
+        # Segue adiante e dá a volta: um item pulado continua pendente, e voltar ao primeiro
+        # pendente o escolhia de novo para sempre.
+        self._select_first_pending(ordem[posicao + 1 :] + ordem[: max(posicao, 0)])
         return True
 
     def _autosave(self) -> None:

@@ -56,8 +56,15 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from ..types import BBox, OcrChar, OcrLine, OcrResult, OcrWord, RegionKind
-from .base import EngineCapabilities, EngineLevel, OcrEngineBase, OcrError, normalise_gray
+from ..types import BBox, OcrLine, OcrResult, RegionKind
+from .base import (
+    EngineCapabilities,
+    EngineLevel,
+    OcrEngineBase,
+    OcrError,
+    interpolated_words,
+    normalise_gray,
+)
 
 __all__ = ["RapidOcrEngine", "RapidOcrConfig", "INSTALL_HINT_PT"]
 
@@ -430,48 +437,10 @@ def _to_lines(entries: Sequence[tuple[Sequence[Any], str, float]],
         if not xs or not ys:
             continue
         box = BBox.from_edges(min(xs), min(ys), max(xs), max(ys))
-        words = _split_line(text, box, score, index)
+        words = interpolated_words(text, box, score, index)
         lines.append(OcrLine(
             words=words, box=box, baseline=None,
             block_index=0, paragraph_index=0, line_index=index,
             kind=region_kind, font_size=box.h,
         ))
     return lines
-
-
-def _split_line(text: str, box: BBox, confidence: float,
-                line_index: int) -> tuple[OcrWord, ...]:
-    """Distribute a line box over its words in proportion to their length.
-
-    RapidOCR reports one box per detected line and no word geometry, so this is
-    an approximation.  Every character it produces carries
-    ``inherited_confidence=True`` so that nothing downstream — the arbiter
-    least of all — mistakes an interpolated box for a measured one.
-    """
-    total = len(text)
-    if total == 0:
-        return ()
-    words: list[OcrWord] = []
-    cursor = 0
-    for word_index, token in enumerate(text.split()):
-        start = text.find(token, cursor)
-        if start < 0:
-            start = cursor
-        cursor = start + len(token)
-        x0 = box.x0 + box.w * (start / total)
-        x1 = box.x0 + box.w * (cursor / total)
-        word_box = BBox.from_edges(x0, box.y0, x1, box.y1)
-        share = word_box.w / len(token) if token else 0.0
-        chars = tuple(
-            OcrChar(text=ch,
-                    box=BBox(word_box.x0 + share * i, word_box.y0,
-                             share, word_box.h),
-                    confidence=confidence, inherited_confidence=True)
-            for i, ch in enumerate(token)
-        )
-        words.append(OcrWord(
-            text=token, box=word_box, confidence=confidence, chars=chars,
-            block_index=0, paragraph_index=0, line_index=line_index,
-            word_index=word_index,
-        ))
-    return tuple(words)

@@ -6,6 +6,7 @@ import unittest
 
 import chess
 
+from caissa.notation.annotations import SquareMark, VisualAnnotations
 from caissa.notation.normalizer import LiveTextNormalizer
 from caissa.notation.parser import TolerantParser, iter_moves
 from caissa.notation.paste_cleanup import CleanupOptions, clean_pdf_text
@@ -19,6 +20,7 @@ from caissa.notation.text_ops import (
     reanchor_variation,
     renumber_document,
     renumber_movetext,
+    set_move_annotations,
     unwrap_at,
     wrap_as_comment,
     wrap_as_variation,
@@ -171,7 +173,7 @@ class InsertCommentTests(unittest.TestCase):
         result = insert_comment("1.e4 e5", move_named(parse("1.e4 e5"), "e4"), "   \n ", before=False)
 
         self.assertFalse(result.ok)
-        self.assertIn("Não ha texto", result.message)
+        self.assertIn("Não há texto", result.message)
 
     def test_the_message_names_the_move_that_received_the_comment(self):
         ast = parse("1.e4 e5 2.Nf3")
@@ -269,7 +271,7 @@ class UnwrapTests(unittest.TestCase):
         result = unwrap_at("1.e4 e5 2.Nf3", 3)
 
         self.assertFalse(result.ok)
-        self.assertIn("não esta dentro", result.message)
+        self.assertIn("não está dentro", result.message)
 
 
 class ParagraphToCommentTests(unittest.TestCase):
@@ -567,3 +569,41 @@ class SmartPasteTests(unittest.TestCase):
 
     def test_empty_text_is_left_alone(self):
         self.assertEqual("", renumber_movetext("", chess.Board()))
+
+
+class ScopeEndTests(unittest.TestCase):
+    """O texto tem mais de uma partida; o gesto feito na primeira fica na primeira."""
+
+    TWO_GAMES = (
+        '[Event "A"]\n\n1. e4 e5 2. Nf3 (2. f4 exf4) 2... Nc6 1-0\n\n'
+        '[Event "B"]\n\n1. d4 d5 0-1\n'
+    )
+
+    def test_promoting_in_one_game_leaves_the_next_alone(self):
+        text = self.TWO_GAMES
+        ast = parse(text)
+        applied = apply_edits(text, promote_variation(text, ast, owner_of_first_variation(ast), 0).edits)
+        self.assertEqual(
+            text.replace("2. Nf3 (2. f4 exf4) 2... Nc6", "2. f4 exf4 (2. Nf3 2... Nc6)"), applied
+        )
+
+
+GREEN_E4 = VisualAnnotations([], [SquareMark(chess.E4, "G")])
+
+
+class MoveAnnotationTests(unittest.TestCase):
+    def test_the_comment_after_a_glyph_is_the_moves_comment(self):
+        """`Nf3! {prosa}`: o glifo fica entre o lance e o comentário dele."""
+        for text in ("1. e4 e5 2. Nf3! {boa} Nc6", "1. e4 e5 2. Nf3 $1 {boa} Nc6"):
+            move = move_named(parse(text), "Nf3")
+            result = set_move_annotations(text, move, GREEN_E4)
+            applied = apply_edits(text, result.edits)
+            self.assertEqual(1, applied.count("{"), applied)
+            self.assertIn("boa", applied)
+            self.assertIn("[%csl Ge4]", applied)
+
+    def test_a_new_comment_goes_after_the_glyph(self):
+        text = "1. e4 e5 2. Nf3! Nc6"
+        move = move_named(parse(text), "Nf3")
+        result = set_move_annotations(text, move, GREEN_E4)
+        self.assertIn("Nf3! {[%csl Ge4]} Nc6", apply_edits(text, result.edits))

@@ -269,7 +269,6 @@ class BatchedClassifier:
         boards_rgb: Sequence[np.ndarray],
         *,
         tta: bool = False,
-        normalizer: Any = None,
     ) -> list[np.ndarray]:
         """Drop-in for ``inference.board_probabilities_batch``, page-wide batched.
 
@@ -281,15 +280,9 @@ class BatchedClassifier:
         ensure_cvoff_on_path()
         from chess_diagram_ocr.config import PIECE_CLASSES  # noqa: PLC0415
         from chess_diagram_ocr.inference import tta_views  # noqa: PLC0415
-        from chess_diagram_ocr.preprocess import IDENTITY, BoardNormalizer  # noqa: PLC0415
-
-        normalizador = BoardNormalizer(normalizer if normalizer is not None else IDENTITY)
 
         start = time.perf_counter()
-        per_board = [
-            tta_views(normalizador.normalize(board)) if tta else [normalizador.normalize(board)]
-            for board in boards_rgb
-        ]
+        per_board = [tta_views(board) if tta else [board] for board in boards_rgb]
         flat = [view for views in per_board for view in views]
         cells = self._preprocess(flat)
         after_preprocess = time.perf_counter()

@@ -8,19 +8,28 @@ experiences directly and none of them is visible in a search result.
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pytest
 
+from caissa.core.model import Document, Paragraph
+from caissa.core.model.inline import Text
 from caissa.index import (
+    BackgroundIndexer,
     BudgetExceededError,
     IndexCorruptError,
     IndexMissingError,
     IndexStaleError,
     IndexUnit,
+    IrSource,
+    PdfTextSource,
+    PgnSource,
     Query,
     SearchIndex,
     TextIndex,
@@ -294,3 +303,71 @@ def test_stats_count_what_was_indexed(index, book):
     assert stats.index_bytes > 0
     assert stats.corpus_bytes == book.size_bytes
     assert stats.ratio > 0
+
+
+# --------------------------------------------------------------------------- #
+# The background worker, on its own thread as the application starts it
+# --------------------------------------------------------------------------- #
+
+
+def test_the_background_thread_indexes_what_was_queued(index, book):
+    worker = BackgroundIndexer(index, budget_bytes=10**9)
+    worker.enqueue([book])
+    worker.start()
+    assert worker.join(20)
+    assert [report.uri for report in worker.reports] == [book.uri]
+
+
+def test_one_unreadable_book_does_not_stop_the_library(index, book, tmp_path):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"isto nao e um pdf")
+    worker = BackgroundIndexer(index, budget_bytes=10**9)
+    worker.enqueue([PdfTextSource(bad), book])
+    worker.run_now()
+    states = {document.uri: document.state for document in index.documents()}
+    assert states == {str(bad.resolve()): "failed", book.uri: "complete"}
+
+
+# --------------------------------------------------------------------------- #
+# Sources
+# --------------------------------------------------------------------------- #
+
+
+def test_an_edited_document_is_indexed_again(index):
+    old = Document(body=(Paragraph(content=(Text(content="velho"),)),))
+    new = replace(old, body=(Paragraph(content=(Text(content="novo"),)),))
+    index.add(IrSource(old, uri="mem://d"))
+    assert index.add(IrSource(old, uri="mem://d")).skipped
+    index.add(IrSource(new, uri="mem://d"))
+    found = SearchIndex.wrap(index.connection)
+    assert found.search(Query(text="novo")).total == 1
+    assert found.search(Query(text="velho")).total == 0
+
+
+def test_a_byte_order_mark_does_not_eat_the_first_game(tmp_path):
+    games = '[Event "A"]\n[White "Alpha"]\n\n1. e4 *\n\n[Event "B"]\n[White "Beta"]\n\n1. d4 *\n'
+    path = tmp_path / "bom.pgn"
+    path.write_bytes(b"\xef\xbb\xbf" + games.encode())
+    units = list(PgnSource(path).units())
+    assert [unit.facets.white for unit in units] == ["Alpha", "Beta"]
+    raw = path.read_bytes()
+    first = raw[units[0].byte_start : units[0].byte_start + units[0].byte_len]
+    assert first.startswith(b'[Event "A"]')
+
+
+def test_a_resumed_text_neither_repeats_nor_skips_a_paragraph():
+    source = TextSource(uri="mem://t", text="a\n\n\n\n\n\nb\n\nc\n\nd")
+    whole = [unit.text for unit in source.units()]
+    for done in range(len(whole) + 1):
+        assert [unit.text for unit in source.units(start=done)] == whole[done:]
+
+
+def test_the_key_of_a_text_is_the_same_in_every_process():
+    """``hash()`` is salted per process: every start used to index the same text again."""
+    code = "from caissa.index import TextSource; print(TextSource(uri='m', text='abc').content_key)"
+    keys = {
+        subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                       env={**os.environ, "PYTHONHASHSEED": seed}).stdout
+        for seed in ("1", "2")
+    }
+    assert len(keys) == 1

@@ -110,3 +110,13 @@ def test_the_same_position_on_two_pages_is_two_lines_and_a_fen_key_collides(tmp_
     with pytest.raises(ProvenanceCollision):
         write_sidecar(document, tmp_path / "sabotado.epub", key_of=lambda r: r["fen"])
     assert not sidecar_path(tmp_path / "sabotado.epub").exists()
+
+
+def test_a_failed_write_keeps_the_sidecar_that_was_there(tmp_path: Path):
+    document = Document(body=(_diagram(12),))
+    path = write_sidecar(document, tmp_path / "x.epub", format_name="epub")
+    before = path.read_bytes()
+    with pytest.raises(UnicodeEncodeError):
+        write_sidecar(document, tmp_path / "x.epub", profile={"name": "\ud800"})
+    assert path.read_bytes() == before
+    assert [item.name for item in tmp_path.iterdir()] == [path.name]

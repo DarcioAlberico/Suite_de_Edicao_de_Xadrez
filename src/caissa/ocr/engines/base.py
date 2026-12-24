@@ -47,6 +47,7 @@ __all__ = [
     "BBox",
     "OcrChar",
     "OcrEngine",
+    "interpolated_words",
     "OcrEngineBase",
     "OcrError",
     "OcrLine",
@@ -324,3 +325,37 @@ def normalise_gray(image: NDArray[np.uint8]) -> NDArray[np.uint8]:
     elif arr.ndim != 2:
         raise ValueError(f"imagem com {arr.ndim} dimensões não é suportada")
     return np.ascontiguousarray(arr)
+
+
+def interpolated_words(text: str, box: BBox, confidence: float,
+                       line_index: int) -> tuple[OcrWord, ...]:
+    """Distribute a line box over its words in proportion to their length.
+
+    For an engine that reports one box per line and no word geometry, so this is
+    an approximation.  Every character it produces carries
+    ``inherited_confidence=True`` so that nothing downstream — the arbiter
+    least of all — mistakes an interpolated box for a measured one.
+    """
+    total = len(text)
+    words: list[OcrWord] = []
+    cursor = 0
+    for word_index, token in enumerate(text.split()):
+        start = text.index(token, cursor)
+        cursor = start + len(token)
+        x0 = box.x0 + box.w * (start / total)
+        x1 = box.x0 + box.w * (cursor / total)
+        word_box = BBox.from_edges(x0, box.y0, x1, box.y1)
+        share = word_box.w / len(token)
+        chars = tuple(
+            OcrChar(text=ch,
+                    box=BBox(word_box.x0 + share * i, word_box.y0,
+                             share, word_box.h),
+                    confidence=confidence, inherited_confidence=True)
+            for i, ch in enumerate(token)
+        )
+        words.append(OcrWord(
+            text=token, box=word_box, confidence=confidence, chars=chars,
+            block_index=0, paragraph_index=0, line_index=line_index,
+            word_index=word_index,
+        ))
+    return tuple(words)

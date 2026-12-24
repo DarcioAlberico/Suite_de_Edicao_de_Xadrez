@@ -619,16 +619,12 @@ class AuditLog:
         """Find the log directory without letting configuration errors escape.
 
         There are two fallbacks and the second one matters. Measured in F11
-        cycle 2: setting ``CAISSA_LLM_ENABLED`` -- the variable
-        :mod:`caissa.llm.runtime` documents for turning the LLM on -- makes
-        ``get_config()`` raise, because the configuration loader rejects
-        unknown ``CAISSA_*`` names and expects ``CAISSA_LLM__ENABLED``. With
-        only the first fallback, *the act of enabling the LLM silently turned
-        its audit trail off*: an entire measurement run reached the model over
-        a thousand times and left nothing on disk. An audit trail that
-        disappears exactly when
-        the subsystem is in use is worse than no audit trail, because nobody
-        goes looking for a file they believe exists.
+        cycle 2: with a configuration that did not load (a ``CAISSA_*`` name the
+        loader refused) and only the first fallback, an entire measurement run
+        reached the model over a thousand times and left nothing on disk. An
+        audit trail that disappears exactly when the subsystem is in use is
+        worse than no audit trail, because nobody goes looking for a file they
+        believe exists.
 
         So a broken configuration degrades to the platform's default log
         directory -- the same one :func:`caissa.core.config.schema.default_log_dir`

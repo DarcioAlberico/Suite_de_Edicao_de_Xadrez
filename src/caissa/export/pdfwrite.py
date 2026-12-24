@@ -79,6 +79,8 @@ from xml.sax.saxutils import escape as xml_escape
 from fontTools import subset
 from fontTools.ttLib import TTFont
 
+from caissa.core.atomic import write_bytes_atomically
+
 __all__ = [
     "DEFAULT_LANGUAGE",
     "PDFA_CAVEATS",
@@ -2194,8 +2196,7 @@ class PdfDocument:
         """
         data = self.to_bytes()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+            write_bytes_atomically(path, data)
         except OSError as exc:
             raise PdfWriteError(f"Nao foi possivel gravar o PDF em {path}: {exc}") from exc
 

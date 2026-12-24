@@ -78,6 +78,8 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, pyqtSlot
 from PyQt6.QtWidgets import QApplication, QScrollArea, QScrollBar, QWidget
 
+from caissa.ui.widgets.saida import desmontar_ao_sair
+
 #: A folga em volta do controle que a rolagem mostra, em px: a moldura do foco fica à vista.
 FOLGA = 6
 
@@ -170,6 +172,7 @@ def _razao_do_foco() -> _RazaoDoFoco | None:
         return None
     if not _RAZAO or sip.isdeleted(_RAZAO[0]) or _RAZAO[0].aplicacao is not aplicacao:
         _RAZAO[:] = [_RazaoDoFoco(aplicacao)]
+        desmontar_ao_sair()  # o filtro acima é chamado também na destruição das janelas
     return _RAZAO[0]
 
 

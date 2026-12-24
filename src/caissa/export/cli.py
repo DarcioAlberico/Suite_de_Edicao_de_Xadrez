@@ -41,7 +41,7 @@ __all__ = ["main"]
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="caissa-exportar", description=__doc__.split("\n\n")[0])
-    parser.add_argument("pdf", type=Path, help="o livro em PDF")
+    parser.add_argument("pdf", type=Path, help="o livro, em PDF ou DjVu")
     grupo = parser.add_mutually_exclusive_group()
     grupo.add_argument("--epub", action="store_const", const="epub", dest="formato")
     grupo.add_argument("--docx", action="store_const", const="docx", dest="formato")
@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         help="intervalo de páginas contadas de 1, como 10-25 ou '1-3, 7, 40-' (padrão: todas)",
     )
     parser.add_argument(
-        "--saida", type=Path, default=None, help="arquivo de saída (padrão: ao lado do PDF)"
+        "--saida", type=Path, default=None, help="arquivo de saída (padrão: ao lado do livro)"
     )
     parser.add_argument(
         "--sem-ocr",

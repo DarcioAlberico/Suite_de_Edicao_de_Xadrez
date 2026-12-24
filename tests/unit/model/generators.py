@@ -170,6 +170,13 @@ from caissa.core.model.styles import (
 )
 from caissa.core.model.visitor import walk
 
+#: Seed for every generated corpus. Printed in assertion messages so a failure
+#: is reproducible from the seed alone.
+CORPUS_SEED = 0xCA155A
+
+#: Node count the F1 acceptance gate demands of the round-trip corpus.
+CORPUS_NODES = 10_000
+
 WORDS = (
     "abertura",
     "meio-jogo",

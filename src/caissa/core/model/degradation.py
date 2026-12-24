@@ -275,19 +275,8 @@ class DegradationRecorder:
         Returns:
             The recorded warning.
         """
-        message = (
-            f"{self._target_format.upper()} aproximou '{prop}'"
-            f"{f': {original} -> {replacement}' if original and replacement else ''}."
-        )
-        return self._add(
-            DegradationKind.APPROXIMATED,
-            prop=prop,
-            node=node,
-            path=path,
-            message=message,
-            original=original,
-            replacement=replacement,
-            detail=detail,
+        return self._changed(
+            DegradationKind.APPROXIMATED, "aproximou", prop, node, path, original, replacement, detail
         )
 
     def substituted(
@@ -313,16 +302,28 @@ class DegradationRecorder:
         Returns:
             The recorded warning.
         """
-        message = (
-            f"{self._target_format.upper()} substituiu '{prop}'"
-            f"{f': {original} -> {replacement}' if original and replacement else ''}."
+        return self._changed(
+            DegradationKind.SUBSTITUTED, "substituiu", prop, node, path, original, replacement, detail
         )
+
+    def _changed(
+        self,
+        kind: DegradationKind,
+        verb: str,
+        prop: str,
+        node: IRNode | None,
+        path: str | None,
+        original: str | None,
+        replacement: str | None,
+        detail: str | None,
+    ) -> DegradationWarning:
+        change = f": {original} -> {replacement}" if original and replacement else ""
         return self._add(
-            DegradationKind.SUBSTITUTED,
+            kind,
             prop=prop,
             node=node,
             path=path,
-            message=message,
+            message=f"{self._target_format.upper()} {verb} '{prop}'{change}.",
             original=original,
             replacement=replacement,
             detail=detail,

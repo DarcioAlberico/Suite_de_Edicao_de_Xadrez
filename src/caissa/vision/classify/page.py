@@ -97,7 +97,6 @@ def predict_boards_batched(
     classifier: BatchedClassifier,
     *,
     mode: str = "auto",
-    normalizer: Any = None,
     tta: bool = False,
     timings: PageTimings | None = None,
 ) -> list[Any]:
@@ -107,7 +106,6 @@ def predict_boards_batched(
         boards_rgb: Warped board crops, RGB uint8, in reading order.
         classifier: A loaded :class:`BatchedClassifier`.
         mode: ``"auto"``, ``"0"`` or ``"180"``, same meaning as the trunk's.
-        normalizer: ``NormalizerConfig``; ``None`` means ``IDENTITY``.
         tta: Kept for signature compatibility. Off by default and measured to be
             not worth it (``docs/ASSETS.md`` 2.14).
         timings: Optional accumulator for the preprocess/forward/decode split.
@@ -148,7 +146,7 @@ def predict_boards_batched(
             flat.append(board)
 
     before = classifier.stats.preprocess_s, classifier.stats.forward_s, classifier.stats.forwards
-    matrices = classifier.board_probabilities_batch(flat, tta=tta, normalizer=normalizer)
+    matrices = classifier.board_probabilities_batch(flat, tta=tta)
     if timings is not None:
         timings.preprocess_s += classifier.stats.preprocess_s - before[0]
         timings.forward_s += classifier.stats.forward_s - before[1]
@@ -247,7 +245,6 @@ def recognize_page_batched(
         boards,
         classifier,
         mode=options.orientation,
-        normalizer=options.normalizer,
         timings=timings,
     )
     timings.diagrams += len(boards)

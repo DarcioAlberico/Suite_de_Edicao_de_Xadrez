@@ -25,9 +25,12 @@ why re-indexing after a crash costs the remainder rather than the whole.
 
 from __future__ import annotations
 
+import hashlib
 import re
+from codecs import BOM_UTF8
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -43,6 +46,7 @@ from caissa.core.model import (
     plain_text,
     walk,
 )
+from caissa.core.model.serialize import dumps
 from caissa.notation.nag_table import NAG_BY_CODE
 from caissa.notation.regex_engine import Scope
 
@@ -183,12 +187,12 @@ class TextSource:
 
     @property
     def content_key(self) -> str:
-        return f"{len(self.text)}:{hash(self.text) & 0xFFFFFFFF:08x}"
+        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
 
     def units(self, *, start: int = 0) -> Iterator[IndexUnit]:
-        for ordinal, block in enumerate(self.text.split("\n\n")):
-            if ordinal < start or not block.strip():
-                continue
+        # ``start`` counts the units already written, so a blank block must not count.
+        blocks = (block for block in self.text.split("\n\n") if block.strip())
+        for block in islice(blocks, start, None):
             yield IndexUnit(text=block, scope=self.scope)
 
 
@@ -233,7 +237,8 @@ class IrSource:
 
     @property
     def content_key(self) -> str:
-        return str(self.document.id)
+        """A hash of what the document says: editing it keeps its id."""
+        return hashlib.sha256(dumps(self.document).encode("utf-8")).hexdigest()
 
     def units(self, *, start: int = 0) -> Iterator[IndexUnit]:
         emitted = 0
@@ -479,25 +484,23 @@ class PgnSource:
         only when the profile asks for it.
         """
         self._read_calls += 1
-        emitted = 0
+        units = (self._unit(raw, offset) for raw, offset in self._records(start))
+        yield from islice((unit for unit in units if unit is not None), self.max_games)
+
+    def _records(self, start: int) -> Iterator[tuple[bytes, int]]:
+        """The bytes of each game from byte ``start``, and where in the file it begins."""
         with self.path.open("rb") as handle:
+            if start == 0 and handle.read(len(BOM_UTF8)) == BOM_UTF8:
+                start = len(BOM_UTF8)  # the mark hides the first ``[`` from the scanner
             handle.seek(start)
             carry = b""
             offset = start
-            while True:
-                block = handle.read(_BLOCK)
-                if not block:
-                    break
+            while block := handle.read(_BLOCK):
                 buffer = carry + block
                 base = offset - len(carry)
                 cut = 0
                 for game_start, game_end in _game_spans(buffer, final=False):
-                    unit = self._unit(buffer[game_start:game_end], base + game_start)
-                    if unit is not None:
-                        yield unit
-                        emitted += 1
-                        if self.max_games is not None and emitted >= self.max_games:
-                            return
+                    yield buffer[game_start:game_end], base + game_start
                     cut = game_end
                 carry = buffer[cut:]
                 offset += len(block)
@@ -509,12 +512,7 @@ class PgnSource:
                     carry = b""
             base = offset - len(carry)
             for game_start, game_end in _game_spans(carry, final=True):
-                unit = self._unit(carry[game_start:game_end], base + game_start)
-                if unit is not None:
-                    yield unit
-                    emitted += 1
-                    if self.max_games is not None and emitted >= self.max_games:
-                        return
+                yield carry[game_start:game_end], base + game_start
 
     def _unit(self, raw: bytes, offset: int) -> IndexUnit | None:
         if not raw.strip():

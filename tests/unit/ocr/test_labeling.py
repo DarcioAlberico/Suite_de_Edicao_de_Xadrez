@@ -688,3 +688,200 @@ def test_rank_pages_samples_skips_labelled_orders_by_value_and_cancels(tmp_path:
     flat = rank_pages(service, project, "Livro", indices=[4, 3, 2], dpi=150,
                       score=lambda p: PageValue(p.document, p.page_index, score=1.0))
     assert [v.page_index for v in flat.values] == [2, 3, 4]
+
+
+# --------------------------------------------------------------------------- #
+# Books of one name, rectangles past the page, work that ends late
+# --------------------------------------------------------------------------- #
+
+
+def _pdf_with(path: Path, text: str) -> Path:
+    pymupdf = pytest.importorskip("pymupdf")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    doc.new_page(width=400, height=600).insert_text((40, 80), text)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_a_second_pdf_of_the_same_name_gets_its_own_key(tmp_path: Path):
+    one = _pdf_with(tmp_path / "um" / "partidas.pdf", "um")
+    two = _pdf_with(tmp_path / "dois" / "partidas.pdf", "dois")
+    project = LabelProject.open_or_create(tmp_path / "proj")
+    assert project.add_document(one) == "partidas"
+    second = project.add_document(two)
+    assert second != "partidas"
+    assert project.pdf_for("partidas") == one
+    assert project.pdf_for(second) == two
+    assert project.add_document(two) == second, "opened again: the same key"
+    assert project.add_document(one) == "partidas"
+    project.save()
+    assert LabelProject.load(tmp_path / "proj").documents == project.documents
+    # A golden id cuts the book's name at 24 characters: the two must differ before that.
+    assert item_id_for("x" * 40, 0, (1, 2, 3, 4)) != item_id_for(
+        project.add_document(_pdf_with(tmp_path / "a" / ("x" * 40 + ".pdf"), "a")) and
+        project.add_document(_pdf_with(tmp_path / "b" / ("x" * 40 + ".pdf"), "b")),
+        0, (1, 2, 3, 4))
+
+
+def test_a_moved_pdf_and_a_copy_of_it_keep_the_labels(tmp_path: Path):
+    old = _pdf_with(tmp_path / "antes" / "Livro.pdf", "o livro")
+    project = LabelProject.open_or_create(tmp_path / "proj")
+    project.add_document(old)
+    project.put_page(_page("Livro", 0, pdf_path=str(old)))
+    copy = tmp_path / "copia" / "Livro.pdf"
+    copy.parent.mkdir()
+    copy.write_bytes(old.read_bytes())
+    assert project.add_document(copy) == "Livro", "the same bytes are the same book"
+    moved = tmp_path / "depois" / "Livro.pdf"
+    moved.parent.mkdir()
+    copy.replace(moved)
+    assert project.add_document(moved) == "Livro"
+    assert project.pdf_for("Livro") == moved
+    [page] = project.pages_of("Livro")
+    assert page.pdf_path == str(moved), "crops and ground truth are cut from the file that is there"
+
+
+def test_a_region_drawn_past_the_page_edge_is_cut_to_the_page(tmp_path: Path):
+    from caissa.ocr.labeling.recognise import recognise_rect
+    from caissa.ocr.types import BBox
+
+    seen: list[tuple[int, int]] = []
+
+    class _Service:
+        def recognize_image(self, image, *, dpi, lang="", page_index=0):
+            seen.append(image.shape)
+            box = BBox(0, 0, 100, 50)
+            lines = (_Line((_Word("ab", 0.9, box),), box),)
+            decision = SimpleNamespace(decision="accept", reasons_pt=())
+            region = _Region(0, "paragraph", box, _Result(lines), decision, candidates=())
+            return _Recognition(dpi=dpi, regions=[region])
+
+    pdf = _blank_pdf(tmp_path)
+    page = _page("Livro", 0, pdf_path=str(pdf))
+    page.dpi = 72
+    region = recognise_rect(_Service(), page, (-60, -30, 150, 100))
+    assert region.rect == (0.0, 0.0, 150.0, 100.0)
+    assert seen == [(100, 150)]
+    assert region.lines[0].box == (0.0, 0.0, 100.0, 50.0)
+    region = recognise_rect(_Service(), page, (300, 550, 500, 700))
+    assert region.rect == (300.0, 550.0, 400.0, 600.0)
+    assert region.lines[0].box[:2] == (300.0, 550.0)
+    with pytest.raises(ValueError, match="fora da página"):
+        recognise_rect(_Service(), page, (-90, -90, -10, -10))
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    """One Tcl interpreter for the module: each test gets its own window on it."""
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"sem display: {exc}")
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.fixture
+def bench(tmp_path: Path, tk_root):
+    """The Tk bench on a two-page book, with the worker's jobs held for the test to finish."""
+    tk = pytest.importorskip("tkinter")
+    pymupdf = pytest.importorskip("pymupdf")
+    from caissa.ocr.labeling import app
+
+    pdf = tmp_path / "Livro.pdf"
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page(width=400, height=600)
+    doc.save(pdf)
+    doc.close()
+    project = LabelProject.open_or_create(tmp_path / "proj", reviewer="ana")
+    project.add_document(pdf)
+    for n in (0, 1):
+        page = _page("Livro", n, pdf_path=str(pdf))
+        for _, line in page.lines():
+            line.hypothesis = f"p{n} {line.index}"
+        project.put_page(page)
+    root = tk.Toplevel(tk_root)
+    root.withdraw()
+    window = app.LabelWindow(root, project)
+    window.service = object()
+    jobs: list = []
+
+    def run(fn, done, **_kwargs):
+        if window.worker.busy:
+            return False
+        window.worker.busy = True
+        jobs.append((fn, done))
+        return True
+
+    def finish() -> None:
+        fn, done = jobs.pop(0)
+        window.worker.busy = False
+        done("ok", fn())
+
+    window.worker.run = run
+    yield SimpleNamespace(window=window, project=project, pdf=pdf, finish=finish, app=app)
+    root.destroy()
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_the_bench_asks_before_replacing_what_was_decided_during_the_recognition(
+        bench, monkeypatch, replace: bool):
+    asked: list[str] = []
+    monkeypatch.setattr(bench.app.messagebox, "askyesno",
+                        lambda _t, text, **_k: asked.append(text) or replace)
+    fresh = _page("Livro", 0, pdf_path=str(bench.pdf))
+    fresh.regions[0].lines[0].hypothesis = "leitura nova"
+    monkeypatch.setattr(bench.app, "label_page", lambda *_a, **_k: fresh)
+    window = bench.window
+    window.recognise_page()
+    assert asked == []
+    window.decide(LineStatus.ACCEPTED)
+    bench.finish()
+    assert len(asked) == 1
+    lines = [line for _, line in bench.project.page("Livro", 0).lines()]
+    assert lines[0].hypothesis == ("leitura nova" if replace else "p0 0")
+    assert lines[0].done is not replace
+
+
+def test_the_bench_keeps_a_drawn_region_on_its_own_page(bench, monkeypatch):
+    drawn = RegionLabel(index=1, rect=(50, 200, 300, 230), kind="paragraph", reading_order=1,
+                        lines=[_line(0, 200, "desenhada")])
+    monkeypatch.setattr(bench.app, "recognise_rect", lambda *_a, **_k: drawn)
+    window = bench.window
+    window._recognise_drawn((50, 200, 300, 230))
+    window.go_page(1)
+    bench.finish()
+    assert window.current[1].hypothesis.startswith("p1")
+    assert [r.index for r in bench.project.page("Livro", 0).regions] == [0, 1]
+    window.go_page(0)
+    window.worker.busy = True
+    window._recognise_drawn((50, 300, 300, 330))
+    assert "Aguarde" in window.status.cget("text")
+
+
+def test_the_learning_rate_is_read_with_a_comma():
+    from caissa.ocr.labeling.helpers import decimal_number
+
+    assert decimal_number("0,002", 0.001) == 0.002
+    assert decimal_number(" 0.5 ", 0.001) == 0.5
+    assert decimal_number("", 0.001) == 0.001
+    with pytest.raises(ValueError, match="dois"):
+        decimal_number("dois", 0.001)
+
+
+def test_the_bench_queue_of_one_book_does_not_turn_the_pages_of_another(bench, tmp_path: Path):
+    from caissa.ocr.labeling.queue import PageValue, Ranking
+
+    window = bench.window
+    value = PageValue(document="Livro", page_index=1, score=5.0, reasons=("r",))
+    dialog = bench.app.QueueDialog(window, Ranking(document="Livro", values=[value]), [value])
+    book = bench.project.add_document(_pdf_with(tmp_path / "Outro.pdf", "o"))
+    window._select_document(book)
+    dialog.abrir()
+    assert (window.document, window.page_index) == ("Outro", 0)
+    assert "«Livro»" in window.status.cget("text")

@@ -31,7 +31,7 @@ from typing import Literal
 
 from caissa.core.model.base import IRNode, tag_of
 from caissa.core.model.ids import ULID
-from caissa.core.model.reflect import field_types
+from caissa.core.model.reflect import field_types, is_node_field
 from caissa.core.model.visitor import walk
 
 __all__ = [
@@ -396,7 +396,7 @@ def _compare_fields(
             continue
         left_value = getattr(left, name)
         right_value = getattr(right, name)
-        if _holds_nodes(left_value) or _holds_nodes(right_value):
+        if is_node_field(left_value) or is_node_field(right_value):
             yield from _compare_node_field(left_value, right_value, name, path, right)
             continue
         if left_value != right_value:
@@ -446,20 +446,6 @@ def _compare_node_field(
             before=f"{left_count} no(s)",
             after=f"{right_count} no(s)",
         )
-
-
-def _holds_nodes(value: object) -> bool:
-    """Report whether a field value holds child nodes.
-
-    Args:
-        value: A field value.
-
-    Returns:
-        ``True`` for a node or a tuple whose first element is one.
-    """
-    if isinstance(value, IRNode):
-        return True
-    return isinstance(value, tuple) and bool(value) and isinstance(value[0], IRNode)
 
 
 def _node_count(value: object) -> int:

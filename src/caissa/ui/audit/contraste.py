@@ -1009,7 +1009,7 @@ def pares_de_estado(*, cromo_escuro: bool) -> list[Par]:
         superficie = cor("SUPERFICIE_PADRAO")
         pares.append(
             Par(
-                onde=f"estado: a letra do rótulo morto sobre a superfície",
+                onde="estado: a letra do rótulo morto sobre a superfície",
                 frente=b,
                 fundo=superficie,
                 razao=_razao(b, superficie),

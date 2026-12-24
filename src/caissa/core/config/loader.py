@@ -64,12 +64,32 @@ ENV_DELIMITER: Final = "__"
 USER_CONFIG_FILENAME: Final = "caissa.toml"
 PROJECT_CONFIG_FILENAMES: Final = ("caissa.toml", ".caissa.toml")
 
+#: The ``CAISSA_*`` variables that are not settings: each is read by the module that needs
+#: it.  One missing here makes :func:`load_config` refuse the machine that sets it --
+#: ``CAISSA_TESSERACT`` alone used to leave the application without a configuration --, so a
+#: test compares this list with the names the code reads.
 CONTROL_ENV_VARS: Final[frozenset[str]] = frozenset(
     {
+        "CAISSA_COM_TORCH",
         "CAISSA_CONFIG",
-        "CAISSA_PROJECT_DIR",
-        "CAISSA_NO_USER_CONFIG",
+        "CAISSA_CVOFF_ROOT",
+        "CAISSA_EPUBCHECK",
+        "CAISSA_FIGURINE_TESSDATA",
+        "CAISSA_FONT_PATH",
+        "CAISSA_LEXICON_DIR",
+        "CAISSA_LLM_AUDIT",
+        "CAISSA_LLM_ENABLED",
+        "CAISSA_LLM_HOST",
+        "CAISSA_LLM_MODEL",
         "CAISSA_NO_PROJECT_CONFIG",
+        "CAISSA_NO_USER_CONFIG",
+        "CAISSA_OCR_INPROCESS",
+        "CAISSA_PROJECT_DIR",
+        "CAISSA_PROMPTS_DIR",
+        "CAISSA_SABOTAR_ANUNCIO",
+        "CAISSA_SEM_CHECAGEM",
+        "CAISSA_TESSERACT",
+        "CAISSA_TRONCO",
     }
 )
 

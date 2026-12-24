@@ -226,3 +226,18 @@ def test_the_tab_offers_the_book_export_from_its_menu(app, livro: Path, tmp_path
     assert not painel.export_book("epub")
     assert "Abra um PDF" in painel.status.text()
     painel.close()
+
+
+@pytest.mark.parametrize(
+    ("digitado", "esperado"),
+    [("Karpov vol.2", "Karpov vol.2.epub"), ("Karpov.docx", "Karpov.epub")],
+)
+def test_a_dot_in_the_name_is_part_of_the_name(app, livro: Path, tmp_path: Path,
+                                               digitado: str, esperado: str):
+    from caissa.ui.views.exportacao import DialogoDeExportacao
+
+    dialogo = DialogoDeExportacao(None, livro, 5)
+    dialogo.destino.setText(str(tmp_path / digitado))
+    dialogo.accept()
+    assert dialogo.escolha().destino == tmp_path / esperado
+    dialogo.close()

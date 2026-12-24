@@ -48,7 +48,7 @@ class TestALarguraNoEixoJanela:
             "JanelaDeBusca",  # os dois QLineEdit lado a lado
             "JanelaDeAtalhos",
             "JanelaDeEstatisticas",
-            "_JanelaDeColar",
+            "JanelaDeColar",
             "ControladorDeTreino",
         ):
             assert esperado in do_produto

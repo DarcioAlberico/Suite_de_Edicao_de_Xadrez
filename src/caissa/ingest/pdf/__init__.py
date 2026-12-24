@@ -24,10 +24,12 @@ from __future__ import annotations
 
 from caissa.ingest.pdf.captions import DiagramContext, contexts_for_page, parse_context
 from caissa.ingest.pdf.document import (
+    DJVU_SUFFIXES,
     OutlineEntry,
     PdfDocument,
     PdfMetadata,
     PdfOpenError,
+    book_pdf,
     open_pdf,
 )
 from caissa.ingest.pdf.finders import combined_finder, raster_diagram_finder
@@ -51,6 +53,7 @@ from caissa.ingest.pdf.save import ExportCanceled, save_document_atomically
 from caissa.ingest.pdf.textlayer import PageText, TextLine, TextSpan, extract_page_text
 
 __all__ = [
+    "DJVU_SUFFIXES",
     "DiagramContext",
     "DiagramFinder",
     "DiagramHit",
@@ -75,6 +78,7 @@ __all__ = [
     "RenderedPage",
     "TextLine",
     "TextSpan",
+    "book_pdf",
     "combined_finder",
     "contexts_for_page",
     "extract_page_text",

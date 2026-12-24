@@ -12,7 +12,6 @@ import ctypes
 import ctypes.wintypes as w
 import json
 import subprocess
-import sys
 import time
 from pathlib import Path
 

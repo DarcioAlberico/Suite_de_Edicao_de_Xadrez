@@ -36,7 +36,6 @@ pytestmark = pytest.mark.skipif(CVOFF_ROOT is None, reason="tronco ChessVisionOF
 
 if CVOFF_ROOT is not None:
     from chess_diagram_ocr import board_detection as bd
-    from chess_diagram_ocr.board_detection import _score_quad
     from chess_diagram_ocr.config import DEFAULT_RECALL, RecallOptions
 
     from caissa.vision.detect.recall import (
@@ -182,7 +181,7 @@ def test_an_out_of_range_scale_is_refused() -> None:
 def test_the_rescue_scores_a_quad_exactly_as_the_raw_pass_does() -> None:
     """A rescued candidate competes with raw candidates, so it must be measured alike.
 
-    ``_score_quad`` repeats the formula of ``_contour_candidates``; if the two ever drift,
+    ``_medir_quad`` is the ruler of ``_contour_candidates`` and of the rescue; if they ever drift,
     the pooled list is sorted by two different rulers and the wrong candidate wins --
     silently. This pins them together on the raw pass's own output, where the answer is known.
     """
@@ -191,9 +190,9 @@ def test_the_rescue_scores_a_quad_exactly_as_the_raw_pass_does() -> None:
     assert trunk, "a pagina sintetica precisa produzir candidatos"
     area = float(image.shape[0] * image.shape[1])
     for quad, score, _ in trunk:
-        measured = _score_quad(image, quad, area)
-        assert measured is not None
-        assert measured[0] == pytest.approx(score, rel=1e-9, abs=1e-9)
+        measured = bd._medir_quad(image, quad, area, None, forcar_quadrado=False)
+        assert isinstance(measured, tuple)
+        assert measured[1] == pytest.approx(score, rel=1e-9, abs=1e-9)
 
 
 def test_the_pack_never_drops_what_the_raw_pass_found() -> None:
@@ -383,10 +382,12 @@ RECOVERED = [
      [(160.0, 191.7, 276.8, 307.5)]),
 ]
 
+#: ``(livro, página, o detector cru ainda a lê)``: desde o S-160 o tronco recusa sozinho a do
+#: Yusupov, e ela fica aqui para continuar limpa.
 FALSE_POSITIVE_PAGES = [
-    ("1937 Kemeri.pdf", 276),
-    ("1937 Kemeri.pdf", 279),
-    ("\U0001f4daYusupov Artur. Build Up Your Chess (all volumes).pdf", 2),
+    ("1937 Kemeri.pdf", 276, True),
+    ("1937 Kemeri.pdf", 279, True),
+    ("\U0001f4daYusupov Artur. Build Up Your Chess (all volumes).pdf", 2, False),
 ]
 
 
@@ -421,8 +422,12 @@ def test_the_pack_recovers_the_pages_the_trunk_loses(
 
 
 @needs_corpus
-@pytest.mark.parametrize(("pdf_name", "page_index"), FALSE_POSITIVE_PAGES, ids=lambda v: str(v)[:24])
-def test_the_pack_clears_the_false_positives_of_the_field_set(pdf_name: str, page_index: int) -> None:
-    """Three pages that the field set marks ``sem-diagrama`` and the trunk reads anyway."""
-    assert _detect(pdf_name, page_index, packed=False), "esta pagina era um falso positivo do tronco"
+@pytest.mark.parametrize(
+    ("pdf_name", "page_index", "raw_reads_it"), FALSE_POSITIVE_PAGES, ids=lambda v: str(v)[:24]
+)
+def test_the_pack_clears_the_false_positives_of_the_field_set(
+    pdf_name: str, page_index: int, raw_reads_it: bool
+) -> None:
+    """Three pages that the field set marks ``sem-diagrama``."""
+    assert bool(_detect(pdf_name, page_index, packed=False)) is raw_reads_it
     assert _detect(pdf_name, page_index, packed=True) == []

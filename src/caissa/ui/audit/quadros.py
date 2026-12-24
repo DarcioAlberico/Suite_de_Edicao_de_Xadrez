@@ -53,6 +53,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from caissa.ui.audit.capture import _preparar
+
 UTC = timezone(timedelta(0))
 """`datetime.UTC` só existe no 3.11, e o venv do **tronco** -- que é onde o PyQt6 mora
 (ADR-0009) -- é 3.10. O alias deixa o resto do módulo escrito na forma nova e faz o arnês rodar
@@ -66,10 +68,6 @@ construída é idêntica por definição (`timezone(timedelta(0)) is timezone.ut
 ser reescrita. A regra está certa para o resto do repositório; aqui ela quebrava o arnês."""
 
 TRONCO = Path(r"C:\Python-Chess2\ChessVisionOFF_Puro")
-PASTA_DE_FONTES = r"C:\Windows\Fonts"
-"""Sem esta variável o `offscreen` do Windows sobe com **zero** famílias de fonte, e toda
-métrica de texto passa a ser a da fonte de reserva -- o achado que `capture.py` registra."""
-
 """`src/caissa/ui/audit/quadros.py` -> quatro níveis acima é a raiz da suíte."""
 
 ORCAMENTO_MS = 16.0
@@ -221,16 +219,6 @@ def execucao_mediana(execucoes: Sequence[Estatisticas]) -> Estatisticas:
 
 
 # ------------------------------------------------------------------- a janela (Qt aqui, e só)
-
-
-def _preparar(caminho_do_tronco: Path = TRONCO) -> None:
-    """Offscreen, fontes e `PYTHONPATH` -- as três condições de a medição não mentir."""
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    if Path(PASTA_DE_FONTES).is_dir():
-        os.environ.setdefault("QT_QPA_FONTDIR", PASTA_DE_FONTES)
-    fonte = str(caminho_do_tronco / "src")
-    if fonte not in sys.path:
-        sys.path.insert(0, fonte)
 
 
 def _montar(pdf: Path, *, pagina: int, dpi: int, largura: int, altura: int) -> tuple[Any, Any]:

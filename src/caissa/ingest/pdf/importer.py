@@ -55,6 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from caissa.core.atomic import write_text_atomically
 from caissa.core.chess.notation_tables import FIGURINE_BLACK, FIGURINE_WHITE, FigurineSet, PieceType
 from caissa.core.model import (
     Block,
@@ -661,6 +662,8 @@ class PdfImporter:
         self._pending_ocr: tuple[int, dict[str, Any]] | None = None
         #: Abstained OCR regions of the page being built, as figure entries.
         self._abstained_figures: list[_FigureEntry] = []
+        #: The page's diagrams, for a service built after they were found.
+        self._page_context: Any = None
         self._decisions_applied = 0
         self._diagram_decisions_applied = 0
         self._stipulations_checked = 0
@@ -765,14 +768,12 @@ class PdfImporter:
         if self.options.asset_dir is not None and self.report.ocr_traces:
             import json
 
-            target = Path(self.options.asset_dir) / "ocr_trace.json"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(json.dumps(
+            write_text_atomically(Path(self.options.asset_dir) / "ocr_trace.json", json.dumps(
                 {"pages": self.report.ocr_traces,
                  "review_items": [_review_item_dict(i) for i in self.report.review_items],
                  "prose_lang": self.report.prose_lang,
                  "notation_lang": self.report.notation_lang},
-                ensure_ascii=False, indent=1), encoding="utf-8")
+                ensure_ascii=False, indent=1))
         return ImportResult(document=document, report=self.report)
 
     def _check_cancel(self) -> None:
@@ -908,6 +909,14 @@ class PdfImporter:
 
         return combined_finder()
 
+    def _report_ocr(self, report: PageReport) -> None:
+        """Move what the OCR said of this page into its report."""
+        pending = self._pending_ocr
+        if pending is not None and pending[0] == report.index:
+            for key, value in pending[1].items():
+                setattr(report, key, value)
+            self._pending_ocr = None
+
     def _build_page(
         self, index: int, builder: ParagraphBuilder, finder: DiagramFinder | None
     ) -> tuple[PageReport, list[_Entry]]:
@@ -925,19 +934,22 @@ class PdfImporter:
             self._share_page_context(index, text, hits)
             source, reason, confidence, text = self._decide_source(page, frame, text, verdict)
         report = PageReport(index=index, source=source, verdict=reason, confidence=confidence)
-        pending = self._pending_ocr
-        if pending is not None and pending[0] == index:
-            for key, value in pending[1].items():
-                setattr(report, key, value)
-            self._pending_ocr = None
+        self._report_ocr(report)
         report.lines = len(text.lines)
         report.diagrams = len(hits)
         report.diagrams_read = sum(1 for h in hits if h.fen)
 
+        # Taken here: a page that returns early used to leave its own to the next one.
+        abstained, self._abstained_figures = self._abstained_figures, []
+
         entries: list[_Entry] = []
         if source == "blank":
             done = builder.break_flow()
-            return report, [done] if done is not None else []
+            if done is not None:
+                entries.append(done)
+            whole = self.options.paragraphs.full_page_share * frame.area
+            entries.extend(f for f in abstained if f.image.area < whole)
+            return report, entries
         if source in ("image-only", "rejected"):
             # Nothing readable: the page is a picture.  Keep it as one when
             # asked, with the reason where the reader will see it.
@@ -954,6 +966,8 @@ class PdfImporter:
                 entries.append(done)
             if self.options.keep_scanned_pages:
                 entries.append(_ScanEntry(page_index=index, reason=reason, image=full))
+            else:
+                entries.extend(abstained)
             contexts, _ = self._contexts(index, text, [h.box for h in hits])
             for hit, context in zip(hits, contexts, strict=True):
                 entries.append(_DiagramEntry(page_index=index, hit=hit, context=context))
@@ -975,10 +989,9 @@ class PdfImporter:
         report.inline_images = sum(len(r.inline_images) for r in rows.rows)
 
         slots = self._slot_entries(rows, hits, contexts, index)
-        for figure in self._abstained_figures:
+        for figure in abstained:
             slot = _slot_for_box(rows, figure.image.box)
             slots.setdefault(slot, []).append(figure)
-        self._abstained_figures = []
         entries.extend(self._feed(builder, rows, slots))
         return report, entries
 
@@ -1116,6 +1129,7 @@ class PdfImporter:
                     "OCR indisponível: nenhum motor de rasterização instalado; páginas "
                     "sem camada de texto ficam como imagem.")
                 return None
+            service.page_context = self._page_context
             self._ocr_service = service
         return self._ocr_service
 
@@ -1238,25 +1252,41 @@ class PdfImporter:
     def _apply_review_decisions(self, frame: PageFrame, provider: Any, result: Any) -> Any:
         """The reviewer's decisions on this page, applied to the service's regions.
 
-        Before the page text and the review list are drawn from them.
+        Before the page text and the review list are drawn from them.  A reader without
+        regions (the trunk's glyph reader) gets them laid over its lines.
         """
         decisions = self.options.review_decisions
+        if decisions is None or not decisions.for_page(frame.index):
+            return result
         recognition = getattr(provider, "last", None)
-        if decisions is None or recognition is None or not decisions.for_page(frame.index):
-            return result
-        if getattr(recognition, "page_index", -1) != frame.index:
-            return result
+        if recognition is None or getattr(recognition, "page_index", -1) != frame.index:
+            return self._settle_lines(frame, decisions.for_page(frame.index), result)
         applied = decisions.apply(recognition, frame)
         if not applied:
             return result
         self._decisions_applied += applied
         return recognition.to_page_text(frame) if recognition.answered else None
 
+    def _settle_lines(self, frame: PageFrame, decided: list[Any], result: Any) -> Any:
+        from caissa.ingest.pdf.reviewed import settle_lines
+
+        text = result if result is not None else PageText(frame=frame, source="revisor")
+        text, pictures, applied = settle_lines(text, decided)
+        self._decisions_applied += applied
+        if self.options.keep_abstained_regions:
+            self._abstained_figures.extend(
+                _FigureEntry(
+                    page_index=frame.index,
+                    image=ImagePlacement(box=box, width=max(1, int(box[2] - box[0])),
+                                         height=max(1, int(box[3] - box[1]))),
+                    note="mantida como imagem pelo revisor",
+                )
+                for box in pictures
+            )
+        return text if applied else result
+
     def _share_page_context(self, index: int, text: PageText, hits: Sequence[DiagramHit]) -> None:
         """Hand the OCR service the page's diagrams and their captions' side."""
-        service = self._ocr_service
-        if service is None or not hasattr(service, "page_context"):
-            return
         from caissa.ingest.pdf.ocr_service import DiagramRef, PageContext
 
         contexts, _ = self._contexts(index, text, [h.box for h in hits]) if hits else ([], [])
@@ -1269,8 +1299,10 @@ class PdfImporter:
             if context is not None and context.side_to_move is not None:
                 side = "w" if context.side_to_move else "b"
             refs.append(DiagramRef(box=hit.box, fen=hit.fen, trusted=trusted, side_to_move=side))
-        service.page_context = PageContext(
+        self._page_context = PageContext(
             diagrams=tuple(refs), notation_locale=self.report.notation_lang or None)
+        if self._ocr_service is not None:
+            self._ocr_service.page_context = self._page_context
 
     def _adapt_language(self, result: PageText) -> None:
         """A scanned book has no layer to survey: learn the language from the

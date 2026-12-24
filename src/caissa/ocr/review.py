@@ -35,7 +35,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from caissa.core.atomic import write_text_atomically
+
 from .golden import Partition, partition_for
+from .types import rect_iou
 
 __all__ = [
     "Action",
@@ -367,7 +370,7 @@ class ReviewQueue:
                 continue
             match = next(
                 (item for item in self.items
-                 if item.page_index == old.page_index and _iou(item.rect, old.rect) >= 0.5),
+                 if item.page_index == old.page_index and rect_iou(item.rect, old.rect) >= 0.5),
                 None,
             )
             if match is not None:
@@ -433,9 +436,7 @@ class ReviewQueue:
         region.  A page the guard calls blind is withheld and counted.
         """
         out: list[dict[str, Any]] = []
-        for entry in self.log:
-            if entry.action not in (Action.ACCEPT, Action.EDIT):
-                continue
+        for entry in self._truths():
             item = self._item(entry.key)
             if self.blind(item.document, item.page_index):
                 continue
@@ -448,17 +449,21 @@ class ReviewQueue:
         return out
 
     def withheld(self) -> int:
-        return sum(1 for e in self.log if e.action in (Action.ACCEPT, Action.EDIT)
-                   and self.blind(self._item(e.key).document, self._item(e.key).page_index))
+        return sum(1 for e in self._truths()
+                   if self.blind(self._item(e.key).document, self._item(e.key).page_index))
+
+    def _truths(self) -> list[AuditEntry]:
+        """The readings that stand: the log keeps the ones the reviewer went back on."""
+        return [e for e in self.decided().values() if e.action in (Action.ACCEPT, Action.EDIT)]
 
     def save(self, path: Path | str) -> None:
-        Path(path).write_text(json.dumps({
+        write_text_atomically(path, json.dumps({
             "reviewer": self.reviewer,
             "items": [i.as_dict() for i in self.items],
             "log": [e.as_dict() for e in self.log],
             "seconds_per_page": {f"{d}:{p}": round(s, 2)
                                  for (d, p), s in self._page_seconds.items()},
-        }, ensure_ascii=False, indent=1), encoding="utf-8")
+        }, ensure_ascii=False, indent=1))
 
     # -- helpers ----------------------------------------------------------- #
 
@@ -484,7 +489,7 @@ def _region_trace(page_trace: Any, rect: RectT, kind: str) -> dict[str, Any]:
     for region in regions:
         box = region.get("box_px") or [0, 0, 0, 0]
         pts = (box[0] / scale, box[1] / scale, box[2] / scale, box[3] / scale)
-        iou = _iou(pts, rect)
+        iou = rect_iou(pts, rect)
         if iou > best_iou:
             best, best_iou = region, iou
     if best is None or best_iou < 0.5:
@@ -496,16 +501,6 @@ def _region_trace(page_trace: Any, rect: RectT, kind: str) -> dict[str, Any]:
         "disputed": [t for t in fusion.get("changed_tokens", []) if t.get("disputed")],
         "legality": best.get("legality") or {},
     }
-
-
-def _iou(a: RectT, b: RectT) -> float:
-    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
-    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
-    if x1 <= x0 or y1 <= y0:
-        return 0.0
-    inter = (x1 - x0) * (y1 - y0)
-    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / union if union > 0 else 0.0
 
 
 # --------------------------------------------------------------------------- #
@@ -574,7 +569,7 @@ class ReviewDecisions:
         for decided in self.for_page(page_index):
             if accepts_nothing(decided.action, decided.text):
                 continue
-            iou = _iou(decided.rect, rect)
+            iou = rect_iou(decided.rect, rect)
             if iou > best_iou:
                 best, best_iou = decided, iou
         return best if best_iou >= self.IOU_FLOOR else None
@@ -641,11 +636,8 @@ class ReviewDecisions:
         return {"document": self.document, "entries": [d.as_dict() for d in self.entries]}
 
     def save(self, path: Path | str) -> Path:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(self.as_dict(), ensure_ascii=False, indent=1),
-                          encoding="utf-8")
-        return target
+        return write_text_atomically(
+            path, json.dumps(self.as_dict(), ensure_ascii=False, indent=1))
 
     @classmethod
     def load(cls, path: Path | str) -> ReviewDecisions:

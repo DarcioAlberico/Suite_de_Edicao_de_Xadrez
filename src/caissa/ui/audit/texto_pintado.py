@@ -72,6 +72,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from caissa.ui.audit.capture import _preparar
+
 UTC = timezone(timedelta(0))
 """`datetime.UTC` só existe no 3.11 e o venv do tronco é 3.10. Ver `capture.UTC`."""
 
@@ -664,16 +666,6 @@ def veredito(medicoes: Iterable[Mapping[str, Any]]) -> str:
 
 
 # ------------------------------------------------------------------- daqui para baixo, Qt
-
-
-def _preparar(caminho_do_tronco: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pasta_de_fontes = Path(r"C:\Windows\Fonts")
-    if pasta_de_fontes.is_dir():
-        os.environ.setdefault("QT_QPA_FONTDIR", str(pasta_de_fontes))
-    fonte = str(caminho_do_tronco / "src")
-    if fonte not in sys.path:
-        sys.path.insert(0, fonte)
 
 
 def _fonte_de(qfont: Any) -> Fonte:

@@ -1044,10 +1044,9 @@ def faixa_da_barra_do_rodape(total: int, raiz: Path = TRONCO) -> tuple[int, int]
         sys.path.insert(0, str(origem))
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
-        from PyQt6.QtWidgets import QApplication
-
         from chess_diagram_ocr.qt.rodape import RodapeDaJanela
         from chess_diagram_ocr.ui.busy import BusyOperation
+        from PyQt6.QtWidgets import QApplication
     except Exception:  # noqa: BLE001 - venv sem binding, e isso é um estado declarado
         return None
     try:

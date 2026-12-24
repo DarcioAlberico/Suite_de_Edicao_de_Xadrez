@@ -810,3 +810,222 @@ def test_the_page_shows_each_diagram_with_what_was_read_and_counts_them(app, tmp
     assert diagrama_em(page, 210, 200) is None
     assert "2 diagrama(s), 1 lido(s)" in painel.status.text()
     painel.close()
+
+
+# --------------------------------------------------------------------------- #
+# Work that ends after the reviewer moved on
+# --------------------------------------------------------------------------- #
+
+
+def _espera_a_fila(app, painel) -> None:
+    import time
+
+    limite = time.monotonic() + 30
+    while painel.fila.busy and time.monotonic() < limite:
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+
+
+def _pdf_de_paginas(caminho: Path, paginas: int = 3, marca: str = "") -> Path:
+    pymupdf = pytest.importorskip("pymupdf")
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    for n in range(paginas):
+        doc.new_page(width=400, height=600).insert_text((40, 40), f"{marca}{n}")
+    doc.save(caminho)
+    doc.close()
+    return caminho
+
+
+def _pagina_com_linha(documento: str, pdf: Path, numero: int, texto: str):
+    from caissa.ocr.labeling import LineLabel, PageLabels, RegionLabel
+
+    linha = LineLabel(index=0, box=(50, 100, 300, 112), hypothesis=texto, confidence=0.5)
+    regiao = RegionLabel(index=0, rect=(50, 100, 300, 112), kind="paragraph", reading_order=0,
+                         lines=[linha])
+    return PageLabels(document=documento, pdf_path=str(pdf), page_index=numero, width_pt=400,
+                      height_pt=600, dpi=300, lang="eng", regions=[regiao])
+
+
+def _painel_de_duas_paginas(app, tmp_path: Path):
+    from caissa.ui.views.rotulagem import PainelDeRotulagem, abrir_projeto
+
+    pdf = _pdf_de_paginas(tmp_path / "Livro A.pdf")
+    project = abrir_projeto(tmp_path / "proj", revisor="ana")
+    project.languages["Livro A"] = "eng"
+    project.add_document(pdf)
+    for n in (0, 1):
+        project.put_page(_pagina_com_linha("Livro A", pdf, n, f"linha da pagina {n}"))
+    painel = PainelDeRotulagem(projeto=project, pdf_inicial=pdf)
+    painel.show()
+    app.processEvents()
+    painel.service = object()  # never called: the recognition below is the test's
+    return painel, pdf
+
+
+@pytest.mark.parametrize("substituir", [False, True])
+def test_decisions_taken_while_f5_runs_are_not_replaced_without_asking(
+        app, tmp_path: Path, monkeypatch, substituir: bool):
+    import threading
+
+    from PyQt6.QtWidgets import QMessageBox
+
+    from caissa.ui.views import rotulagem as vista
+
+    painel, pdf = _painel_de_duas_paginas(app, tmp_path)
+    perguntas: list[str] = []
+    resposta = (QMessageBox.StandardButton.Yes if substituir else QMessageBox.StandardButton.No)
+    monkeypatch.setattr(vista.QMessageBox, "question",
+                        lambda _p, _t, texto, *a: perguntas.append(texto) or resposta)
+    solta = threading.Event()
+
+    def reconhecer(*_a, **_k):
+        solta.wait(20)
+        return _pagina_com_linha("Livro A", pdf, 0, "leitura nova")
+
+    monkeypatch.setattr(vista, "label_page", reconhecer)
+    painel.recognise_page()
+    assert perguntas == [], "nothing decided yet: F5 starts without asking"
+    painel.truth.setPlainText("digitado pelo revisor")
+    painel.decide(LineStatus.EDITED)
+    solta.set()
+    _espera_a_fila(app, painel)
+    assert len(perguntas) == 1
+    textos = [linha.text or linha.hypothesis
+              for _, linha in painel.project.page("Livro A", 0).lines()]
+    assert textos == (["leitura nova"] if substituir else ["digitado pelo revisor"])
+    painel.close()
+
+
+def test_a_drawn_region_that_ends_on_another_page_stays_on_its_own(
+        app, tmp_path: Path, monkeypatch):
+    import threading
+
+    from caissa.ocr.labeling import LineLabel, RegionLabel
+    from caissa.ui.views import rotulagem as vista
+
+    painel, _pdf = _painel_de_duas_paginas(app, tmp_path)
+    solta = threading.Event()
+
+    def desenhada(_service, _page, rect, **_k):
+        solta.wait(20)
+        linha = LineLabel(index=0, box=rect, hypothesis="regiao da pagina 0")
+        return RegionLabel(index=1, rect=rect, kind="paragraph", reading_order=1, lines=[linha])
+
+    monkeypatch.setattr(vista, "recognise_rect", desenhada)
+    painel._recognise_drawn((50, 200, 300, 230))
+    painel.go_page(1)
+    solta.set()
+    _espera_a_fila(app, painel)
+    assert painel.current[1].hypothesis == "linha da pagina 1", "the card stays on the page shown"
+    assert painel.table.rowCount() == 1
+    assert [r.index for r in painel.project.page("Livro A", 0).regions] == [0, 1]
+    assert "página 0" in painel.status.text()
+    painel.close()
+
+
+def test_a_region_drawn_while_busy_says_so(app, tmp_path: Path, monkeypatch):
+    import threading
+
+    from caissa.ui.views import rotulagem as vista
+
+    painel, pdf = _painel_de_duas_paginas(app, tmp_path)
+    solta = threading.Event()
+
+    def reconhecer(*_a, **_k):
+        solta.wait(20)
+        return _pagina_com_linha("Livro A", pdf, 0, "leitura nova")
+
+    monkeypatch.setattr(vista, "label_page", reconhecer)
+    painel.recognise_page()
+    painel._recognise_drawn((50, 200, 300, 230))
+    assert "Aguarde" in painel.status.text()
+    painel.export_ground_truth()
+    assert "Aguarde" in painel.status.text()
+    solta.set()
+    _espera_a_fila(app, painel)
+    painel.close()
+
+
+def test_the_queue_of_one_book_does_not_turn_the_pages_of_another(app, tmp_path: Path):
+    from caissa.ocr.labeling.queue import PageValue, Ranking
+    from caissa.ui.views.rotulagem import DialogoDaFila
+
+    painel, _pdf = _painel_de_duas_paginas(app, tmp_path)
+    painel.ranking = Ranking(document="Livro A", values=[
+        PageValue(document="Livro A", page_index=2, score=5.0, reasons=("r",))])
+    assert painel._show_ranking()
+    dialogo = painel.findChildren(DialogoDaFila)[-1]
+    painel.abrir(_pdf_de_paginas(tmp_path / "Livro B.pdf", marca="b"))
+    dialogo.abrir()
+    assert (painel.document, painel.page_index) == ("Livro B", 0)
+    assert "Livro A" in painel.status.text()
+    assert not dialogo.isVisible()
+    painel.close()
+
+
+def test_the_learning_rate_takes_a_decimal_comma_and_says_when_it_is_no_number(
+        app, tmp_path: Path):
+    from caissa.ui.views.rotulagem import DialogoDeTreino, PainelDeRotulagem, abrir_projeto
+
+    project = abrir_projeto(tmp_path / "proj", revisor="ana")
+    painel = PainelDeRotulagem(projeto=project)
+    dialogo = DialogoDeTreino(painel, project, document=None)
+    dialogo.rate.setText("0,002")
+    assert dialogo._config().learning_rate == 0.002
+    (tmp_path / "gt").mkdir()
+    (tmp_path / "gt" / "index.jsonl").write_text("", encoding="utf-8")
+    dialogo.gt_edit.setText(str(tmp_path / "gt"))
+    dialogo.rate.setText("dois")
+    dialogo.run_preflight()
+    dialogo.run_training()
+    assert dialogo.log.toPlainText().count("Taxa de aprendizado inválida: «dois»") == 2
+    assert dialogo.tuner is None
+    dialogo.close()
+    painel.close()
+
+
+def test_two_pdfs_of_one_name_do_not_share_labels(app, tmp_path: Path):
+    from caissa.ui.views.rotulagem import PainelDeRotulagem, abrir_projeto
+
+    um = _pdf_de_paginas(tmp_path / "um" / "partidas.pdf", marca="um")
+    dois = _pdf_de_paginas(tmp_path / "dois" / "partidas.pdf", marca="dois")
+    project = abrir_projeto(tmp_path / "proj", revisor="ana")
+    painel = PainelDeRotulagem(projeto=project)
+    painel.show()
+    app.processEvents()
+    assert painel.abrir(um, gravar=True) == "partidas"
+    project.put_page(_pagina_com_linha("partidas", um, 0, "rotulo do livro um"))
+    painel.go_page(0)
+    painel.decide(LineStatus.ACCEPTED)
+    outro = painel.abrir(dois, gravar=True)
+    assert outro != "partidas"
+    assert painel.document == outro
+    assert painel.doc_box.currentText() == outro
+    assert painel.table.rowCount() == 0, "the second book has no labels of the first"
+    assert painel.abrir(um) == "partidas"
+    assert painel.table.rowCount() == 1
+    assert painel.abrir(dois) == outro
+    painel.close()
+    # The bench opened straight on the second file shows the second book.
+    painel = PainelDeRotulagem(projeto=abrir_projeto(tmp_path / "proj"), pdf_inicial=dois)
+    assert painel.document == outro
+    painel.close()
+
+
+def test_a_book_whose_pdf_is_gone_is_closed_not_turned(app, tmp_path: Path, monkeypatch):
+    from caissa.ui.views import rotulagem as vista
+
+    caixas: list[str] = []
+    monkeypatch.setattr(vista.QMessageBox, "critical",
+                        lambda _p, _t, texto, *a: caixas.append(texto))
+    painel, _pdf = _painel_de_duas_paginas(app, tmp_path)
+    painel.project.documents["Sumiu"] = str(tmp_path / "Sumiu.pdf")
+    painel._select_document("Sumiu")
+    assert len(caixas) == 1
+    painel.pagina_anterior()
+    painel.proxima_pagina()
+    assert painel.document is None
+    assert painel.table.rowCount() == 0
+    painel.close()

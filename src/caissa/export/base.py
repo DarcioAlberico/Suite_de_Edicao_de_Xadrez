@@ -37,6 +37,8 @@ generalizado de PGN para os cinco formatos -- ver :mod:`caissa.export.fidelity`.
 from __future__ import annotations
 
 import abc
+import itertools
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -49,12 +51,20 @@ from caissa.core.model import (
     DegradationRecorder,
     DegradationReport,
     DegradationWarning,
+    Diagram,
     Document,
+    Endnote,
+    Footnote,
+    GameScore,
     IRNode,
+    NoteRef,
     ParagraphProps,
     RunProps,
     StyleSheet,
+    Table,
+    TableCell,
     tag_of,
+    walk,
 )
 
 __all__ = [
@@ -69,8 +79,12 @@ __all__ = [
     "FormatProfile",
     "PropertySupport",
     "approximate",
+    "cell_columns",
     "full",
+    "game_heading",
+    "solution_of",
     "is_specified",
+    "note_markers",
     "substitute",
     "unsupported",
 ]
@@ -951,6 +965,106 @@ def merge_profiles(base: FormatProfile, name: str, **overrides: Any) -> FormatPr
         else:
             merged[key] = value
     return replace(base, **merged)
+
+
+def note_markers(document: Document) -> dict[str, str]:
+    """Give every note the marker its calls and its body both print.
+
+    Notes are numbered in the order they are called, and a note nobody calls
+    comes after them. A marker the author fixed stays, and no number repeats it.
+
+    Args:
+        document: The IR.
+
+    Returns:
+        The marker of each note, by ``ref``.
+    """
+    nodes = [node for _, node in walk(document)]
+    calls = [node for node in nodes if isinstance(node, NoteRef)]
+    notes = [node for node in nodes if isinstance(node, (Footnote, Endnote))]
+    fixed: dict[str, str] = {}
+    for node in (*notes, *calls):
+        if node.marker:
+            fixed.setdefault(node.ref, node.marker)
+    numbers = (str(number) for number in itertools.count(1) if str(number) not in fixed.values())
+    refs = dict.fromkeys(node.ref for node in (*calls, *notes))
+    return {ref: fixed.get(ref) or next(numbers) for ref in refs}
+
+
+def cell_columns(table: Table) -> list[list[tuple[int, TableCell]]]:
+    """Find the column each cell starts at.
+
+    A cell covered by a taller neighbour above is simply absent from its row, so
+    the cells after it have to step over the column.
+
+    Args:
+        table: The table.
+
+    Returns:
+        ``(column, cell)`` pairs for each row.
+    """
+    grid: list[list[tuple[int, TableCell]]] = []
+    covered: dict[int, int] = {}
+    for row in table.rows:
+        placed: list[tuple[int, TableCell]] = []
+        below = {column: left - 1 for column, left in covered.items() if left > 1}
+        column = 0
+        for cell in row.cells:
+            while column in covered:
+                column += 1
+            placed.append((column, cell))
+            if cell.row_span > 1:
+                below.update(
+                    dict.fromkeys(range(column, column + cell.col_span), cell.row_span - 1)
+                )
+            column += cell.col_span
+        grid.append(placed)
+        covered = below
+    return grid
+
+
+def solution_of(diagram: Diagram) -> GameScore | None:
+    """The solution to print under a diagram.
+
+    Args:
+        diagram: The diagram.
+
+    Returns:
+        The moves, played from the diagram's position when they name no other, or
+        ``None``. ``*`` says a game has not ended, and a solution is not a game:
+        it is not printed.
+    """
+    solution = diagram.solution
+    if solution is None or not solution.children:
+        return None
+    if not solution.initial_fen:
+        solution = replace(solution, initial_fen=diagram.fen)
+    if solution.result == "*":
+        solution = replace(solution, render=replace(solution.render, show_result=False))
+    return solution
+
+
+def game_heading(node: GameScore) -> list[str]:
+    """What is printed above a game: its title, the players and the event.
+
+    ``show_headers`` silences the last two. A field PGN marks as unknown is left
+    out rather than printed as a question mark.
+
+    Args:
+        node: The game.
+
+    Returns:
+        One string for each line there is.
+    """
+    headers = node.headers
+    lines = [node.title or ""]
+    if node.render.show_headers:
+        if {headers.white, headers.black} - {"", "?"}:
+            lines.append(f"{headers.white} \u2013 {headers.black}")
+        date = re.sub(r"(\.\?\?)+$", "", headers.date)
+        place = (headers.event, headers.site, date)
+        lines.append(", ".join(part for part in place if part not in ("", "?", "????")))
+    return [line for line in lines if line]
 
 
 def iter_set_run_properties(props: RunProps) -> Iterable[tuple[str, object]]:

@@ -39,6 +39,7 @@ viewport per page, and the same content flows into pages of a declared size.
 
 from __future__ import annotations
 
+import io
 import re
 import zipfile
 from collections.abc import Iterable, Mapping, Sequence
@@ -48,6 +49,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal
 from uuid import uuid4
 
+from caissa.core.atomic import write_bytes_atomically
 from caissa.core.model import (
     Block,
     ContributorRole,
@@ -55,7 +57,6 @@ from caissa.core.model import (
     DocumentMetadata,
     Heading,
     ResourceKind,
-    document_to_payload,
 )
 from caissa.export.base import ExportContext, Exporter, ExportError, ExportOptions, ExportResult
 from caissa.export.html import (
@@ -63,9 +64,15 @@ from caissa.export.html import (
     REPLAY_SCRIPT,
     XhtmlBuilder,
     _css_cdata,
+    anchors_in,
     escape,
     escape_attr,
     fill_note_slots,
+    fill_toc,
+    ir_json,
+    legal_xml,
+    nested_list,
+    resolve_links,
     split_markup,
 )
 from caissa.export.profiles import EPUB_PROFILE
@@ -257,6 +264,7 @@ class _FontFace:
         family: CSS family name.
         data: The subset bytes.
         media_type: IANA media type.
+        css_format: What ``format()`` says of the file in the stylesheet.
         weight: CSS weight.
         italic: Whether this is the italic face.
         coverage: Codepoints the subset carries, for ``unicode-range``.
@@ -266,6 +274,7 @@ class _FontFace:
     family: str
     data: bytes
     media_type: str
+    css_format: str
     weight: int = 400
     italic: bool = False
     coverage: frozenset[int] = frozenset()
@@ -304,10 +313,8 @@ class EpubExporter(Exporter):
         if not sections:
             raise ExportError("O documento nao tem conteudo para exportar em EPUB.")
 
-        hrefs = {
-            anchor: f"{section.name}#{anchor}"
-            for section in sections
-            for anchor in section.anchors
+        text_files = {
+            anchor: section.name for section in sections for anchor in section.anchors
         }
         nav_entries = [
             (level, f"Text/{section.name}#{anchor}", title)
@@ -321,12 +328,16 @@ class EpubExporter(Exporter):
         identifier = document.metadata.identifier or f"urn:uuid:{uuid4()}"
         modified = document.metadata.modified or datetime.now(UTC)
 
-        known = frozenset(hrefs)
+        entries = builder.toc_entries(
+            hrefs={anchor: f"{text_files[anchor]}#{anchor}" for _, anchor, _ in builder.headings}
+        )
         sections = [
             _Section(
                 name=section.name,
                 title=section.title,
-                body=_resolve_links(section.body, section.name, hrefs, known, context),
+                body=fill_toc(
+                    resolve_links(section.body, section.name, text_files, context), entries
+                ),
                 anchors=section.anchors,
                 headings=section.headings,
             )
@@ -371,13 +382,12 @@ class EpubExporter(Exporter):
             files.append(("OEBPS/toc.ncx", ncx.encode("utf-8"), zipfile.ZIP_DEFLATED))
 
         if options.embed_ir:
-            import json
-
-            payload = json.dumps(
-                document_to_payload(document), ensure_ascii=False, separators=(",", ":")
-            )
             files.append(
-                ("OEBPS/caissa-ir.json", payload.encode("utf-8"), zipfile.ZIP_DEFLATED)
+                (
+                    "OEBPS/caissa-ir.json",
+                    ir_json(document).encode("utf-8"),
+                    zipfile.ZIP_DEFLATED,
+                )
             )
 
         opf = _opf(
@@ -454,7 +464,7 @@ class EpubExporter(Exporter):
             title = headings[0][2] if headings else (document.metadata.title or "Texto")
             for part_index, chunk in enumerate(_split_by_size(body, limit)):
                 name = f"s{index:03d}{'' if part_index == 0 else f'-{part_index}'}.xhtml"
-                anchors = frozenset(re.findall(r'\sid="([^"]+)"', chunk))
+                anchors = frozenset(anchors_in(chunk))
                 sections.append(
                     _Section(
                         name=name,
@@ -469,7 +479,7 @@ class EpubExporter(Exporter):
 
         notes = builder.notes_section()
         if notes:
-            anchors = frozenset(re.findall(r'\sid="([^"]+)"', notes))
+            anchors = frozenset(anchors_in(notes))
             sections.append(
                 _Section(
                     name="notas.xhtml",
@@ -571,6 +581,13 @@ class EpubExporter(Exporter):
         if not context.options.embed_fonts or not document.settings.embed_fonts:
             return ()
 
+        from caissa.typeset.fonts import get_spec, subset_font, woff2_available
+
+        # WOFF2 is smaller and every EPUB 3 reader takes it, but writing it needs
+        # Brotli, and fontTools only says so when it saves. TrueType is an EPUB 3
+        # core media type too, so a machine without the compressor still ships the
+        # face rather than silently shipping none.
+        flavour = "woff2" if woff2_available() else None
         faces: list[_FontFace] = []
         used = _characters_by_family(document)
 
@@ -593,7 +610,9 @@ class EpubExporter(Exporter):
             family = resource.family or path.stem
             characters = used.get(family) or used.get(family.lower()) or set()
             try:
-                data, coverage = _subset_resource(path, characters, resource.subset)
+                data, coverage = _subset_resource(
+                    path, characters, resource.subset, flavour
+                )
             except Exception as error:
                 context.recorder.substituted(
                     prop="font_embedding",
@@ -603,12 +622,14 @@ class EpubExporter(Exporter):
                     detail=f"A fonte nao pode ser subconjuntada: {error}",
                 )
                 continue
+            suffix, media_type, css_format = _font_format(data)
             faces.append(
                 _FontFace(
-                    file_name=_safe_name(family, path.suffix or ".ttf"),
+                    file_name=_font_file_name(family, suffix, faces),
                     family=family,
                     data=data,
-                    media_type=_font_media_type(path.suffix),
+                    media_type=media_type,
+                    css_format=css_format,
                     weight=resource.weight or 400,
                     italic=resource.italic,
                     coverage=frozenset(coverage),
@@ -620,14 +641,6 @@ class EpubExporter(Exporter):
             if not wanted:
                 continue
             try:
-                from caissa.typeset.fonts import get_spec, subset_font, woff2_available
-
-                # WOFF2 is smaller and every EPUB 3 reader takes it, but writing
-                # it needs Brotli. TrueType is an EPUB 3 core media type too, so
-                # a machine without the compressor still ships the face rather
-                # than silently shipping none.
-                compressed = woff2_available()
-                flavour = "woff2" if compressed else None
                 data = subset_font(family, wanted, flavor=flavour)
                 spec = get_spec(family)
             except Exception as error:
@@ -643,13 +656,14 @@ class EpubExporter(Exporter):
                     ),
                 )
                 continue
-            suffix = ".woff2" if compressed else ".ttf"
+            suffix, media_type, css_format = _font_format(data)
             faces.append(
                 _FontFace(
-                    file_name=_safe_name(spec.family, suffix),
+                    file_name=_font_file_name(spec.family, suffix, faces),
                     family=spec.family,
                     data=data,
-                    media_type="font/woff2" if compressed else "font/ttf",
+                    media_type=media_type,
+                    css_format=css_format,
                     coverage=frozenset(ord(char) for char in wanted),
                 )
             )
@@ -669,9 +683,13 @@ class EpubExporter(Exporter):
         Args:
             destination: The ``.epub`` path.
             files: ``(name, data, compress_type)`` triples.
+
+        Raises:
+            OSError: The package could not be written; the previous one is intact.
         """
         ordered = {name: (data, method) for name, data, method in files}
-        with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
             info = zipfile.ZipInfo("mimetype")
             info.compress_type = zipfile.ZIP_STORED
             archive.writestr(info, b"application/epub+zip")
@@ -681,6 +699,7 @@ class EpubExporter(Exporter):
                     archive.writestr(zipfile.ZipInfo(name), data, compress_type=method)
             for name, (data, method) in ordered.items():
                 archive.writestr(zipfile.ZipInfo(name), data, compress_type=method)
+        write_bytes_atomically(destination, package.getvalue())
 
 
 # --------------------------------------------------------------------------- #
@@ -940,62 +959,6 @@ def _opf(
     )
 
 
-def _resolve_links(
-    body: str,
-    name: str,
-    hrefs: Mapping[str, str],
-    known: frozenset[str],
-    context: ExportContext,
-) -> str:
-    """Point every internal link at the file that actually holds its target.
-
-    One XHTML document per chapter is what keeps a reader responsive, and it is
-    also what turns every ``href="#anchor"`` into a cross-file reference the
-    moment the target lands in another chapter. A link that still says ``#x``
-    when ``x`` is three files away is a link that does nothing, and EPUBCheck
-    says so.
-
-    A fragment that exists nowhere in the package loses its ``href`` entirely:
-    an anchor without one is valid XHTML and inert, which is honest, where a
-    dangling href is neither.
-
-    Args:
-        body: The rendered section.
-        name: The section's file name.
-        hrefs: Every anchor in the package, mapped to ``file#anchor``.
-        known: The anchor names, for the membership test.
-        context: The export context, for the degradation report.
-
-    Returns:
-        The section with its links resolved.
-    """
-    dangling: list[str] = []
-
-    def replace(match: re.Match[str]) -> str:
-        target = match.group(1)
-        if target not in known:
-            dangling.append(target)
-            return f'data-unresolved="{escape_attr(target)}"'
-        full = hrefs[target]
-        if full.startswith(f"{name}#"):
-            return f'href="#{escape_attr(target)}"'
-        return f'href="{escape_attr(full)}"'
-
-    resolved = re.sub(r'href="#([^"]+)"', replace, body)
-    for target in dangling:
-        context.recorder.unsupported(
-            prop="link_target",
-            path=name,
-            original=f"#{target}",
-            detail=(
-                f"O documento tem uma ligacao para '#{target}', que nao existe em "
-                "lugar nenhum do livro. A ancora foi mantida sem destino, porque um "
-                "destino quebrado faz o leitor recusar o arquivo."
-            ),
-        )
-    return resolved
-
-
 def _section_properties(section: _Section, *, interactive: bool) -> list[str]:
     """Work out the manifest properties one section actually needs.
 
@@ -1041,7 +1004,7 @@ def _nav_xhtml(
     Returns:
         The XHTML.
     """
-    toc = _nav_list(entries)
+    toc = nested_list(entries)
     landmarks = [
         '<li><a epub:type="toc" href="nav.xhtml">Sum&#225;rio</a></li>',
         f'<li><a epub:type="bodymatter" href="Text/{escape_attr(sections[0].name)}">'
@@ -1071,35 +1034,6 @@ def _nav_xhtml(
         f"<h2>Marcos</h2>\n<ol>\n" + "\n".join(landmarks) + "\n</ol>\n</nav>\n"
         "</body>\n</html>\n"
     )
-
-
-def _nav_list(entries: Sequence[tuple[int, str, str]]) -> str:
-    """Build a nested ``<ol>`` for the navigation document.
-
-    Args:
-        entries: ``(level, href, title)`` triples in document order.
-
-    Returns:
-        The list markup; EPUB requires a non-empty ``<ol>``.
-    """
-    if not entries:
-        return "<ol><li><a href=\"nav.xhtml\">Sum&#225;rio</a></li></ol>"
-    out: list[str] = []
-    stack: list[int] = []
-    for level, href, title in entries:
-        while stack and stack[-1] > level:
-            out.append("</li></ol>")
-            stack.pop()
-        if stack and stack[-1] == level:
-            out.append("</li>")
-        else:
-            out.append("<ol>")
-            stack.append(level)
-        out.append(f'<li><a href="{escape_attr(href)}">{escape(title or "Sem titulo")}</a>')
-    while stack:
-        out.append("</li></ol>")
-        stack.pop()
-    return "".join(out)
 
 
 def _ncx(
@@ -1216,7 +1150,7 @@ def _characters_by_family(document: Document) -> dict[str, set[str]]:
 
 
 def _subset_resource(
-    path: Path, characters: Iterable[str], allow_subset: bool
+    path: Path, characters: Iterable[str], allow_subset: bool, flavour: str | None
 ) -> tuple[bytes, set[int]]:
     """Subset a font resource to the characters a document uses.
 
@@ -1225,6 +1159,7 @@ def _subset_resource(
         characters: The characters to keep.
         allow_subset: Whether the licence permits subsetting; when ``False`` the
             whole file is embedded.
+        flavour: ``"woff2"``, or ``None`` for plain TrueType or OpenType.
 
     Returns:
         The font bytes and the codepoints they cover.
@@ -1251,12 +1186,7 @@ def _subset_resource(
     subsetter.populate(unicodes=sorted(wanted))
     subsetter.subset(font)
     coverage = set(font.getBestCmap())
-    try:
-        font.flavor = "woff2"
-    except Exception:
-        font.flavor = None
-    import io
-
+    font.flavor = flavour
     buffer = io.BytesIO()
     font.save(buffer)
     return buffer.getvalue(), coverage
@@ -1325,42 +1255,52 @@ def _font_face_css(fonts: Sequence[_FontFace]) -> str:
             f'  font-family: "{face.family}";\n'
             f"  font-weight: {face.weight};\n"
             f"  font-style: {'italic' if face.italic else 'normal'};\n"
-            f'  src: url("../Fonts/{face.file_name}");\n'
+            f'  src: url("../Fonts/{face.file_name}") format("{face.css_format}");\n'
             f"  unicode-range: {coverage};\n"
             "}"
         )
-    return "\n".join(lines) + "\n"
+    return legal_xml("\n".join(lines) + "\n")
 
 
-def _safe_name(family: str, suffix: str) -> str:
+def _font_file_name(family: str, suffix: str, taken: Iterable[_FontFace]) -> str:
     """Build a safe file name for an embedded font.
 
     Args:
         family: The family name.
         suffix: The file extension, dot included.
+        taken: The faces already named: the regular and the bold of one family are
+            two files, and a package may not hold two names that differ only in case.
 
     Returns:
         The file name.
     """
     stem = re.sub(r"[^A-Za-z0-9_-]+", "", family) or "fonte"
-    return f"{stem}{suffix}"
+    used = {face.file_name.lower() for face in taken}
+    name = f"{stem}{suffix}"
+    number = 1
+    while name.lower() in used:
+        number += 1
+        name = f"{stem}-{number}{suffix}"
+    return name
 
 
-def _font_media_type(suffix: str) -> str:
-    """Map a font file extension to its IANA media type.
+_FONT_FORMATS: Mapping[bytes, tuple[str, str, str]] = {
+    b"wOF2": (".woff2", "font/woff2", "woff2"),
+    b"wOFF": (".woff", "font/woff", "woff"),
+    b"OTTO": (".otf", "font/otf", "opentype"),
+}
+
+
+def _font_format(data: bytes) -> tuple[str, str, str]:
+    """Name a font file by the signature it opens with, not by what was asked for.
 
     Args:
-        suffix: The extension, dot included.
+        data: The font bytes, as they go into the package.
 
     Returns:
-        The media type.
+        The file extension, the IANA media type and the CSS ``format()`` word.
     """
-    return {
-        ".ttf": "font/ttf",
-        ".otf": "font/otf",
-        ".woff": "font/woff",
-        ".woff2": "font/woff2",
-    }.get(suffix.lower(), "font/ttf")
+    return _FONT_FORMATS.get(data[:4], (".ttf", "font/ttf", "truetype"))
 
 
 def _split_by_size(body: str, limit: int) -> list[str]:

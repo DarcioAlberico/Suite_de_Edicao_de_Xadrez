@@ -66,7 +66,7 @@ from ..lexicon import (
 )
 from ..types import BBox, OcrChar, OcrLine, OcrResult, OcrWord, RegionKind, empty_result
 from .base import EngineCapabilities, EngineLevel, OcrEngineBase
-from .normalize import text_layer_flags
+from .normalize import page_box, text_layer_flags
 
 __all__ = [
     "PdfTextLayerEngine",
@@ -649,7 +649,8 @@ class PdfTextLayerEngine(OcrEngineBase):
         if clip is None:
             return None
         import pymupdf
-        return pymupdf.Rect(clip.x0, clip.y0, clip.x1, clip.y1)
+        rect = pymupdf.Rect(clip.x0, clip.y0, clip.x1, clip.y1)
+        return rect * page.derotation_matrix   # get_text clips before the page's rotation
 
     def _page_text(self, page: Any, clip: BBox | None, *,
                    ignore_diagram_fonts: bool = False) -> str:
@@ -891,15 +892,15 @@ class PdfTextLayerEngine(OcrEngineBase):
             if block.get("type") != 0:
                 continue
             for line_index, line in enumerate(block.get("lines", [])):
-                words = self._line_words(line, scale=scale,
+                words = self._line_words(page, line, scale=scale,
                                          confidence=confidence,
                                          block_index=block_index,
                                          line_index=line_index)
                 if not words:
                     continue
                 lb = line.get("bbox") or (0, 0, 0, 0)
-                box = BBox.from_edges(*lb).scaled(scale)
-                baseline = self._baseline(line, box, scale)
+                box = page_box(page, lb).scaled(scale)
+                baseline = self._baseline(page, line, box, scale)
                 size = max((s.get("size", 0.0)
                             for s in line.get("spans", [])), default=0.0)
                 out.append(OcrLine(
@@ -915,7 +916,7 @@ class PdfTextLayerEngine(OcrEngineBase):
         return out
 
     @staticmethod
-    def _baseline(line: Mapping[str, Any], box: BBox,
+    def _baseline(page: Any, line: Mapping[str, Any], box: BBox,
                   scale: float) -> tuple[float, float] | None:
         """Convert PDF span origins into the hOCR ``(slope, intercept)`` form.
 
@@ -926,17 +927,20 @@ class PdfTextLayerEngine(OcrEngineBase):
         origins = [s.get("origin") for s in spans if s.get("origin")]
         if not origins:
             return None
-        y = origins[0][1] * scale
+        import pymupdf
+        turn = page.rotation_matrix
+        y = (pymupdf.Point(origins[0]) * turn).y * scale
         direction = line.get("dir") or (1.0, 0.0)
         try:
-            dx, dy = float(direction[0]), float(direction[1])
+            x, y0 = float(direction[0]), float(direction[1])
+            dx, dy = x * turn.a + y0 * turn.c, x * turn.b + y0 * turn.d
         except (TypeError, ValueError, IndexError):
             dx, dy = 1.0, 0.0
         slope = (dy / dx) if abs(dx) > 1e-9 else 0.0
         return slope, y - box.y1
 
     @staticmethod
-    def _line_words(line: Mapping[str, Any], *, scale: float,
+    def _line_words(page: Any, line: Mapping[str, Any], *, scale: float,
                     confidence: float, block_index: int,
                     line_index: int) -> list[OcrWord]:
         """Split a line's character stream into words at whitespace.
@@ -979,7 +983,7 @@ class PdfTextLayerEngine(OcrEngineBase):
                 cb = char.get("bbox") or (0, 0, 0, 0)
                 pending.append(OcrChar(
                     text=ch,
-                    box=BBox.from_edges(*cb).scaled(scale),
+                    box=page_box(page, cb).scaled(scale),
                     confidence=confidence,
                     inherited_confidence=True,
                 ))

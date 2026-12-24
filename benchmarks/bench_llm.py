@@ -102,7 +102,6 @@ from caissa.llm.tasks import (  # noqa: E402
     _MASKABLE_RE,
     caption_for_diagram,
     extract_stipulation,
-    material_summary,
     translate_notation_prose,
     verify_diagram,
 )

@@ -79,11 +79,12 @@ class Nag:
     def is_side_dependent(self) -> bool:
         return self.black_code is not None
 
-    def code_for(self, white_to_move: bool) -> str:
-        """O codigo do lado que **fez** o lance anotado."""
+    def code_for(self, white_moved: bool) -> str:
+        """O codigo do glifo impresso depois de um lance das brancas (ou das pretas)."""
         if self.black_code is None:
             return self.code
-        return self.code if white_to_move else self.black_code
+        about_white = white_moved if self.side_is_mover else not white_moved
+        return self.code if about_white else self.black_code
 
     @property
     def insert_text(self) -> str:

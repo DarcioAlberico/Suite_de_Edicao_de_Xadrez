@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from caissa.core.atomic import write_text_atomically
 from caissa.ocr.training.books import book_dir, models_root, pdf_fingerprint
 
 __all__ = [
@@ -167,12 +168,9 @@ class BookProfile:
         return profile
 
     def save(self, path: Path | str) -> Path:
-        file = Path(path)
-        file.parent.mkdir(parents=True, exist_ok=True)
         self.updated_at = datetime.now(UTC).isoformat(timespec="seconds")
-        file.write_text(json.dumps(self.as_dict(), ensure_ascii=False, indent=1) + "\n",
-                        encoding="utf-8")
-        return file
+        return write_text_atomically(
+            path, json.dumps(self.as_dict(), ensure_ascii=False, indent=1) + "\n")
 
     @classmethod
     def for_pdf(cls, pdf_path: Path | str, *, root: Path | str | None = None) -> BookProfile | None:

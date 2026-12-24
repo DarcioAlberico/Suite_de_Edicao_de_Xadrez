@@ -271,6 +271,8 @@ hiddenimports = [
     "caissa_torch",
     "caissa_primeira_execucao",
     "doctor",
+    # Importado dentro de uma funcao de `chess_diagram_ocr.livro_djvu`, so quando abre um .djvu.
+    "djvu_rs",
     # --- `tkinter` e `PIL.ImageTk`: 12,6 MB que parecem absurdos e nao sao ----------------
     #
     # O sintoma, lido no log do bundle depois de abrir a janela:

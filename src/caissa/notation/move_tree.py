@@ -233,9 +233,7 @@ def _side_dependent_code(move: MoveNode, entry: Nag) -> str:
         return entry.code
 
     # Depois do lance a vez ja e do adversario.
-    mover_is_white = board.turn == chess.BLACK
-    subject_is_white = mover_is_white if entry.side_is_mover else not mover_is_white
-    return entry.code_for(subject_is_white)
+    return entry.code_for(white_moved=board.turn == chess.BLACK)
 
 
 def _synthetic_move_number(move: MoveNode) -> str | None:

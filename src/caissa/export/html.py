@@ -51,6 +51,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
+from caissa.core.atomic import write_text_atomically
 from caissa.core.chess.notation_tables import FigurineSet, MoveRenderStyle, PieceType
 from caissa.core.model import (
     ULID,
@@ -139,7 +140,13 @@ from caissa.core.model import (
     resolve_run_props,
     tag_of,
 )
-from caissa.export.base import ExportContext, Exporter, ExportOptions, ExportResult
+from caissa.export.base import (
+    ExportContext,
+    Exporter,
+    ExportOptions,
+    ExportResult,
+    note_markers,
+)
 from caissa.export.diagrams import DiagramRenderer, RenderedDiagram
 from caissa.export.profiles import HTML_PROFILE
 from caissa.export.text import (
@@ -1918,6 +1925,26 @@ _ROLE_TAG: Mapping[GroupRole, str] = {
 }
 
 
+_XML_ILLEGAL = re.compile(r"[^\t\n\r -\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
+"""The characters XML 1.0 has no way to write, not even as a numeric reference."""
+
+
+def legal_xml(text: str) -> str:
+    """Drop the characters an XML document may not contain.
+
+    Text lifted from a PDF carries form feeds and the odd NUL, and a single one
+    makes the whole page unreadable to an XML parser. :func:`escape` already
+    applies this; markup, CSS and SVG that arrive ready-made need it on their own.
+
+    Args:
+        text: Raw text or ready-made markup.
+
+    Returns:
+        The text without control characters, lone surrogates, U+FFFE and U+FFFF.
+    """
+    return _XML_ILLEGAL.sub("", text)
+
+
 def escape(text: str) -> str:
     """Escape text for an XML text node.
 
@@ -1926,10 +1953,11 @@ def escape(text: str) -> str:
 
     Returns:
         The escaped text, using numeric references only so the result is valid
-        XHTML as well as HTML.
+        XHTML as well as HTML, without the characters XML does not admit.
     """
     return (
-        text.replace("&", "&amp;")
+        legal_xml(text)
+        .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace(" ", "&#160;")
@@ -1981,7 +2009,11 @@ class XhtmlBuilder:
         self.headings: list[tuple[int, str, str]] = []
         self.notes: list[Footnote | Endnote] = []
         self.index_entries: list[tuple[tuple[str, ...], str]] = []
+        self._note_marks = note_markers(context.document)
+        self._called_notes: set[str] = set()
         self._anchor_counter = 0
+        self._ids: dict[str, str] = {}
+        self._anchored: set[str] = set()
         self._in_link = False
         self._used_anchors: set[str] = set()
 
@@ -1997,13 +2029,41 @@ class XhtmlBuilder:
         Returns:
             A unique id.
         """
-        base = preferred or f"n-{node.id}"
-        candidate = re.sub(r"[^A-Za-z0-9_.:-]", "-", base)
-        if not candidate or not candidate[0].isalpha():
-            candidate = f"a-{candidate}"
-        if candidate in self._used_anchors:
+        name = preferred or f"n-{node.id}"
+        if name in self._anchored:
+            return self._new_id(name)
+        self._anchored.add(name)
+        return self._id_of(name)
+
+    def _id_of(self, name: str) -> str:
+        """Tell which id an anchor name is written as.
+
+        Args:
+            name: The name, as a link or its target spells it.
+
+        Returns:
+            The same id to both, whichever of the two is rendered first.
+        """
+        if name not in self._ids:
+            self._ids[name] = self._new_id(name)
+        return self._ids[name]
+
+    def _new_id(self, name: str) -> str:
+        """Turn a name into an id no element has: two names may differ only in an accent.
+
+        Args:
+            name: The name.
+
+        Returns:
+            A unique id.
+        """
+        base = re.sub(r"[^A-Za-z0-9_.:-]", "-", name)
+        if not base or not base[0].isalpha():
+            base = f"a-{base}"
+        candidate = base
+        while candidate in self._used_anchors:
             self._anchor_counter += 1
-            candidate = f"{candidate}-{self._anchor_counter}"
+            candidate = f"{base}-{self._anchor_counter}"
         self._used_anchors.add(candidate)
         return candidate
 
@@ -2916,7 +2976,7 @@ class XhtmlBuilder:
 
     def _block_raw_passthrough(self, node: RawPassthrough) -> str:
         if node.format.lower() in ("html", "xhtml", "html5"):
-            return node.text
+            return legal_xml(node.text)
         self.context.audit_feature("raw_passthrough", node=node, original=node.format)
         return (
             f'<div class="raw" data-ir="raw_passthrough" data-ir-id="{escape_attr(str(node.id))}" '
@@ -3027,6 +3087,8 @@ class XhtmlBuilder:
             href = f"mailto:{href}" if "@" in href else href.lstrip("#") or "#"
             if not href.startswith("mailto:"):
                 href = f"#{href}"
+        if href.startswith("#") and href != "#":
+            href = f"#{self._id_of(href[1:])}"
         if self._in_link:
             # XHTML forbids an anchor inside an anchor. The inner one keeps its
             # identity and its target as data, and stops being a link.
@@ -3128,11 +3190,16 @@ class XhtmlBuilder:
 
     def _inline_note_ref(self, node: NoteRef) -> str:
         klass = self._run_class(node.props, node)
-        marker = node.marker or str(len(self.notes) + 1)
+        marker = node.marker or self._note_marks[node.ref]
+        # The way back from the note leads to its first call; a second element
+        # with the same id would make the page invalid.
+        anchor = None if node.ref in self._called_notes else self._id_of(f"ref-{node.ref}")
+        self._called_notes.add(node.ref)
         if self._in_link:
             inner = self._attrs(
                 {
                     "class": " ".join(part for part in ("noteref", klass) if part),
+                    "id": anchor,
                     "data-ir": "note_ref",
                     "data-ir-id": str(node.id),
                     "data-ref": node.ref,
@@ -3143,8 +3210,8 @@ class XhtmlBuilder:
         attrs = self._attrs(
             {
                 "class": " ".join(part for part in ("noteref", klass) if part),
-                "href": f"#note-{node.ref}",
-                "id": f"ref-{node.ref}",
+                "href": f"#{self._id_of(f'note-{node.ref}')}",
+                "id": anchor,
                 "data-ir": "note_ref",
                 "data-ir-id": str(node.id),
                 "data-ref": node.ref,
@@ -3336,7 +3403,7 @@ class XhtmlBuilder:
 
     def _inline_raw_inline(self, node: RawInline) -> str:
         if node.format.lower() in ("html", "xhtml", "html5"):
-            return node.text
+            return legal_xml(node.text)
         self.context.audit_feature("raw_passthrough", node=node, original=node.format)
         return (
             f'<span class="raw" data-ir="raw_inline" data-ir-id="{escape_attr(str(node.id))}" '
@@ -3346,20 +3413,24 @@ class XhtmlBuilder:
     # -- trailing matter ---------------------------------------------------
 
     def notes_section(self) -> str:
-        """Render the collected footnotes and endnotes.
+        """Render the collected footnotes and endnotes, in the order of their numbers.
 
         Returns:
             The XHTML, or an empty string when the document has no notes.
         """
         if not self.notes:
             return ""
+        # Every body before any way back: a note may be called from inside another.
+        printed = [(note, self.blocks(note.content)) for note in self.notes]
+        order = {ref: position for position, ref in enumerate(self._note_marks)}
+        printed.sort(key=lambda item: order[item[0].ref])
         items: list[str] = []
-        for index, note in enumerate(self.notes, start=1):
-            marker = note.marker or str(index)
+        for note, body in printed:
+            marker = note.marker or self._note_marks[note.ref]
             kind = "footnote" if isinstance(note, Footnote) else "endnote"
             attrs = self._attrs(
                 {
-                    "id": f"note-{note.ref}",
+                    "id": self._id_of(f"note-{note.ref}"),
                     "class": " ".join(
                         part
                         for part in ("footnote", self._paragraph_class(note.props, note))
@@ -3371,11 +3442,15 @@ class XhtmlBuilder:
                     "data-marker": note.marker,
                 }
             )
-            back = f'<a class="backref" href="#ref-{escape_attr(note.ref)}">&#8617;</a>'
+            back = (
+                f' <a class="backref" href="#{self._id_of(f"ref-{note.ref}")}">&#8617;</a>'
+                if note.ref in self._called_notes
+                else ""
+            )
             items.append(
                 f"<aside{attrs}{self._epub_type(kind)}>"
                 f'<span class="marker">{escape(marker)}</span> '
-                f"{self.blocks(note.content)} {back}</aside>"
+                f"{body}{back}</aside>"
             )
         semantics = self._epub_type("footnotes")
         return (
@@ -3383,19 +3458,23 @@ class XhtmlBuilder:
             f"<h2>Notas</h2>\n" + "\n".join(items) + "\n</section>"
         )
 
-    def toc_html(self, *, hrefs: Mapping[str, str] | None = None) -> str:
-        """Render a nested table of contents from the headings seen so far.
+    def toc_entries(
+        self, *, hrefs: Mapping[str, str] | None = None
+    ) -> list[tuple[int, str, str]]:
+        """List the headings seen so far, as :func:`nested_list` takes them.
 
         Args:
             hrefs: Optional map from anchor to a cross-file href, for site and
                 EPUB output where the target is in another document.
 
         Returns:
-            The ``<ol>`` tree, empty when there are no headings.
+            ``(level, href, title)`` triples in document order.
         """
-        if not self.headings:
-            return ""
-        return _nested_list(self.headings, hrefs or {})
+        targets = hrefs or {}
+        return [
+            (level, targets.get(anchor, f"#{anchor}"), title)
+            for level, anchor, title in self.headings
+        ]
 
     def index_html(self) -> str:
         """Render the back-of-book index from the entries seen so far.
@@ -3416,8 +3495,9 @@ class XhtmlBuilder:
                 for index, anchor in enumerate(anchors)
             )
             depth = len(terms) - 1
+            label = " &#8212; ".join(map(escape, terms))
             lines.append(
-                f'<li class="index-level-{depth}">{escape(" &#8212; ".join(terms))} {links}</li>'
+                f'<li class="index-level-{depth}">{label} {links}</li>'
             )
         return (
             '<section class="index"><h2>&#205;ndice remissivo</h2><ul>'
@@ -3429,14 +3509,15 @@ class XhtmlBuilder:
         """Render the generated rules.
 
         Returns:
-            The CSS for the interned run and paragraph classes.
+            The CSS for the interned run and paragraph classes, fit for a
+            ``<style>`` element: a font name read off a PDF may hold anything.
         """
         parts = [
             self.paragraphs.stylesheet(),
             self.runs.stylesheet(),
             self.decorations.stylesheet(),
         ]
-        return "\n".join(part for part in parts if part)
+        return legal_xml("\n".join(part for part in parts if part))
 
 
 _START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -3566,7 +3647,7 @@ def _svg_with_alt(rendered: RenderedDiagram, alt: str) -> str:
         The SVG with ``role`` and ``aria-label`` set, and a ``<title>`` child
         for readers that prefer it.
     """
-    svg = rendered.svg
+    svg = legal_xml(rendered.svg)
     close = svg.find(">")
     if close < 0:
         return svg
@@ -3667,6 +3748,7 @@ def _namespaced_mathml(markup: str) -> str:
     Returns:
         The fragment, namespaced.
     """
+    markup = legal_xml(markup)
     if "xmlns" in markup[:200]:
         return markup
     return re.sub(
@@ -3707,34 +3789,33 @@ def _resource_href(resource: Resource | None, key: str) -> str:
     return f"images/{key}"
 
 
-def _nested_list(
-    headings: Sequence[tuple[int, str, str]], hrefs: Mapping[str, str]
-) -> str:
+def nested_list(entries: Sequence[tuple[int, str, str]]) -> str:
     """Build a nested ``<ol>`` from a flat heading list.
 
+    Books jump levels -- a section before the first chapter, a chapter that goes
+    straight to its sub-subsections -- and depth is what a list can express, so an
+    entry goes one step under the last shallower entry, whatever the two levels were.
+
     Args:
-        headings: ``(level, anchor, title)`` triples in document order.
-        hrefs: Optional cross-file hrefs keyed by anchor.
+        entries: ``(level, href, title)`` triples in document order.
 
     Returns:
-        The list markup.
+        The markup of one list, empty when there are no entries.
     """
     out: list[str] = []
     stack: list[int] = []
-    for level, anchor, title in headings:
-        while stack and stack[-1] > level:
+    for level, href, title in entries:
+        while len(stack) > 1 and stack[-2] >= level:
             out.append("</li></ol>")
             stack.pop()
-        if stack and stack[-1] == level:
+        if stack and stack[-1] >= level:
             out.append("</li>")
+            stack[-1] = level
         else:
             out.append("<ol>")
             stack.append(level)
-        href = hrefs.get(anchor, f"#{anchor}")
-        out.append(f'<li><a href="{escape_attr(href)}">{escape(title)}</a>')
-    while stack:
-        out.append("</li></ol>")
-        stack.pop()
+        out.append(f'<li><a href="{escape_attr(href)}">{escape(title) or "Sem titulo"}</a>')
+    out.append("</li></ol>" * len(stack))
     return "".join(out)
 
 
@@ -3791,7 +3872,7 @@ class HtmlExporter(Exporter):
         Returns:
             The result.
         """
-        body = _fill_toc(body, builder.toc_html())
+        body = fill_toc(body, builder.toc_entries())
         # Render every fragment before the stylesheet is read: the notes and the
         # index register classes of their own, and a class registered after the
         # <style> element is written is a run whose formatting silently vanished.
@@ -3815,7 +3896,7 @@ class HtmlExporter(Exporter):
             "</html>",
         ]
         text = "\n".join(part for part in pieces if part)
-        destination.write_text(text, encoding="utf-8")
+        write_text_atomically(destination, text)
         context.count("bytes", len(text.encode("utf-8")))
         if builder.diagrams.font_families:
             context.note(
@@ -3846,7 +3927,6 @@ class HtmlExporter(Exporter):
             The result.
         """
         root = destination.parent
-        root.mkdir(parents=True, exist_ok=True)
         level = getattr(context.options, "split_level", 1)
         sections = _split_on_headings(body, level)
 
@@ -3854,21 +3934,26 @@ class HtmlExporter(Exporter):
         notes = builder.notes_section()
         index_html = builder.index_html()
 
-        css_path = root / "estilo.css"
-        css_path.write_text(BASE_CSS, encoding="utf-8")
-
         names = [destination.name] + [f"cap{index:03d}.html" for index in range(1, len(sections))]
-        hrefs = {
-            anchor: f"{names[_section_of(anchor, sections)]}#{anchor}"
-            for _, anchor, _ in builder.headings
-        }
-        toc = builder.toc_html(hrefs=hrefs)
+        files: dict[str, str] = {}
+        whole = [*sections[:-1], sections[-1] + notes + index_html]
+        for name, chunk in zip(names, whole, strict=True):
+            for anchor in anchors_in(chunk):
+                files.setdefault(anchor, name)
+        entries = builder.toc_entries(
+            hrefs={anchor: f"{files[anchor]}#{anchor}" for _, anchor, _ in builder.headings}
+        )
 
-        artifacts = [css_path]
+        pages: list[tuple[Path, str]] = []
         for index, (name, chunk) in enumerate(zip(names, sections)):
-            path = root / name
-            nav = _site_nav(names, index)
-            content = _fill_toc(chunk, toc)
+            content = [
+                _book_head(document) if index == 0 else "",
+                f'<nav class="toc">{nested_list(entries)}</nav>' if index == 0 else "",
+                f"<main>\n{fill_toc(chunk, entries)}\n</main>",
+                _site_nav(names, index),
+                notes if index == len(sections) - 1 else "",
+                index_html if index == len(sections) - 1 else "",
+            ]
             pieces = [
                 _head(
                     document,
@@ -3877,41 +3962,101 @@ class HtmlExporter(Exporter):
                     generated_css=builder.stylesheet(),
                 ),
                 "<body>",
-                _book_head(document) if index == 0 else "",
-                f'<nav class="toc">{toc}</nav>' if index == 0 else "",
-                f"<main>\n{content}\n</main>",
-                nav,
-                notes if index == len(sections) - 1 else "",
-                index_html if index == len(sections) - 1 else "",
+                *(resolve_links(part, name, files, context) for part in content),
                 _replay_script(context),
                 _ir_sidecar(document, context) if index == 0 else "",
                 "</body>",
                 "</html>",
             ]
             text = "\n".join(part for part in pieces if part)
-            path.write_text(text, encoding="utf-8")
+            pages.append((root / name, text))
             context.count("bytes", len(text.encode("utf-8")))
-            if path != destination:
-                artifacts.append(path)
+
+        # The index goes last: until everything it leads to is on disk, the one
+        # in place still belongs to the previous export.
+        css_path = write_text_atomically(root / "estilo.css", BASE_CSS)
+        for path, text in reversed(pages):
+            write_text_atomically(path, text)
         context.count("pages", len(sections))
-        return context.finish(destination, artifacts)
+        left = sorted(
+            path.name
+            for path in root.glob("cap*.html")
+            if re.fullmatch(r"cap\d{3,}\.html", path.name) and path.name not in names
+        )
+        if left:
+            context.note(
+                "Paginas que este site nao usa e que continuam na pasta: "
+                + ", ".join(left)
+                + ". Parecem de uma exportacao anterior; como nada prova isso, nao foram apagadas."
+            )
+        return context.finish(destination, [css_path, *(path for path, _text in pages[1:])])
 
 
-def _section_of(anchor: str, sections: Sequence[str]) -> int:
-    """Find which site page an anchor landed on.
+_ELEMENT_ID = re.compile(r'<[A-Za-z][^<>]*?\sid="([^"]+)"')
+_FRAGMENT_LINK = re.compile(r'(<[A-Za-z][^<>]*?\s)href="#([^"]+)"')
+"""Both stay inside a tag: the text of a code sample may quote either attribute."""
+
+
+def anchors_in(markup: str) -> list[str]:
+    """List the element ids of rendered markup, as they are written in it.
 
     Args:
-        anchor: The element id.
-        sections: The page bodies.
+        markup: The rendered blocks.
 
     Returns:
-        The page index, ``0`` when not found.
+        The ids, in order.
     """
-    needle = f'id="{anchor}"'
-    for index, section in enumerate(sections):
-        if needle in section:
-            return index
-    return 0
+    return _ELEMENT_ID.findall(markup)
+
+
+def resolve_links(
+    body: str, name: str, files: Mapping[str, str], context: ExportContext
+) -> str:
+    """Point every internal link at the file that actually holds its target.
+
+    One file per chapter is what keeps a reader responsive, and it is
+    also what turns every ``href="#anchor"`` into a cross-file reference the
+    moment the target lands in another chapter. A link that still says ``#x``
+    when ``x`` is three files away is a link that does nothing, and EPUBCheck
+    says so.
+
+    A fragment that exists nowhere in the book loses its ``href`` entirely:
+    an anchor without one is valid XHTML and inert, which is honest, where a
+    dangling href is neither.
+
+    Args:
+        body: The rendered section.
+        name: The section's file name.
+        files: Every anchor in the book, as :func:`anchors_in` finds them, mapped
+            to the name of the file that holds it.
+        context: The export context, for the degradation report.
+
+    Returns:
+        The section with its links resolved.
+    """
+    dangling: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        tag, target = match.groups()
+        file = files.get(target)
+        if file is None:
+            dangling.append(target)
+            return f'{tag}data-unresolved="{target}"'
+        return match[0] if file == name else f'{tag}href="{escape_attr(file)}#{target}"'
+
+    resolved = _FRAGMENT_LINK.sub(replace, body)
+    for target in dangling:
+        context.recorder.unsupported(
+            prop="link_target",
+            path=name,
+            original=f"#{target}",
+            detail=(
+                f"O documento tem uma ligacao para '#{target}', que nao existe em "
+                "lugar nenhum do livro. A ancora foi mantida sem destino, porque um "
+                "destino quebrado faz o leitor recusar o arquivo."
+            ),
+        )
+    return resolved
 
 
 _MARKUP_SCAN = re.compile(
@@ -4005,19 +4150,31 @@ def _site_nav(names: Sequence[str], index: int) -> str:
     return f'<nav class="pager">{" &#183; ".join(links)}</nav>'
 
 
-def _fill_toc(body: str, toc: str) -> str:
-    """Replace the table-of-contents placeholder with the generated list.
+_TOC_BLOCK = re.compile(
+    r'<nav[^<>]*\sdata-min-level="(-?\d+)" data-max-level="(-?\d+)"[^<>]*'
+    r'\sdata-toc-placeholder="1">.*?(?=</nav>)',
+    re.S,
+)
+
+
+def fill_toc(body: str, entries: Sequence[tuple[int, str, str]]) -> str:
+    """Put its list in every table-of-contents placeholder, under its title.
 
     Args:
         body: The rendered blocks.
-        toc: The generated list.
+        entries: ``(level, href, title)`` triples of the whole book.
 
     Returns:
-        The markup with the placeholder filled.
+        The markup, each placeholder with the levels its own block asks for.
     """
-    if 'data-toc-placeholder="1"' not in body or not toc:
-        return body
-    return body.replace('data-toc-placeholder="1">', 'data-toc-placeholder="1">' + toc, 1)
+
+    def fill(match: re.Match[str]) -> str:
+        shallowest, deepest = int(match[1]), int(match[2])
+        return match[0] + nested_list(
+            [entry for entry in entries if shallowest <= entry[0] <= deepest]
+        )
+
+    return _TOC_BLOCK.sub(fill, body)
 
 
 def _head(
@@ -4189,6 +4346,20 @@ def _js_cdata(text: str) -> str:
     return "\n//<![CDATA[\n" + text.replace("]]>", "]] >") + "\n//]]>\n"
 
 
+def ir_json(document: Document) -> str:
+    """Serialise the IR exactly, in characters any XML or UTF-8 file can hold.
+
+    Args:
+        document: The IR.
+
+    Returns:
+        The JSON. A character XML refuses is written as a JSON escape, so the
+        copy that reopens the document keeps what the visible page had to drop.
+    """
+    payload = json.dumps(document_to_payload(document), ensure_ascii=False, separators=(",", ":"))
+    return _XML_ILLEGAL.sub(lambda match: f"\\u{ord(match[0]):04x}", payload)
+
+
 def _ir_sidecar(document: Document, context: ExportContext) -> str:
     """Emit the serialised IR as a JSON island.
 
@@ -4205,9 +4376,8 @@ def _ir_sidecar(document: Document, context: ExportContext) -> str:
     """
     if not context.options.embed_ir:
         return ""
-    payload = json.dumps(document_to_payload(document), ensure_ascii=False, separators=(",", ":"))
     safe = (
-        payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        ir_json(document).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     )
     return f'<script type="application/json" id="caissa-ir">{safe}</script>'
 

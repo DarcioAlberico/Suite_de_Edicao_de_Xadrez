@@ -39,7 +39,7 @@ from __future__ import annotations
 import math
 
 from dataclasses import dataclass
-from typing import Iterable, Literal, Sequence
+from typing import Sequence
 
 __all__ = [
     "Contour",

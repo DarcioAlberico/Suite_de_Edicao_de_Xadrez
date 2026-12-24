@@ -56,7 +56,6 @@ from .analyze import (
     LayoutConfig,
     LayoutInput,
     LayoutLine,
-    LayoutRegion,
     PageLayout,
     RunningFurnitureDetector,
     analyze_page,

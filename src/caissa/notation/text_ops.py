@@ -22,7 +22,8 @@ from .normalizer import comment_span_end
 from .parser import GameAST, MoveNode, iter_moves
 from .tokenizer import PGNTokenizer
 
-RESULT_TAIL_RE = re.compile(r"\s*(?:1-0|0-1|1/2-1/2|\*)\s*$")
+#: Onde a partida acaba: o resultado dela, ou o cabecalho da partida seguinte.
+_GAME_END_RE = re.compile(r"\s*(?<![\d/-])(?:1-0|0-1|1/2-1/2|\*)(?=\s|$)|\s*\n[ \t]*\[\w+\s")
 
 #: O que, depois do SAN, ainda **pertence** ao lance: os simbolos de avaliacao.
 #: Vem da mesma tabela que o tokenizador usa, e por isso `+-`, `⩲` e o `N` de
@@ -177,10 +178,10 @@ def find_enclosing_delimiter(text: str, position: int) -> tuple[int, int, str] |
 
 
 def scope_end(text: str, position: int) -> int:
-    """Fim do escopo atual: o `)` que fecha a variante em volta, ou o fim do texto.
+    """Fim do escopo atual: o `)` que fecha a variante em volta, ou o fim da partida.
 
     O resultado final (`1-0`, `*`) fica de fora -- ele pertence a partida, nao
-    a linha que esta sendo movida.
+    a linha que esta sendo movida -- e a partida seguinte do mesmo texto tambem.
     """
     depth = 0
     index = position
@@ -200,10 +201,10 @@ def scope_end(text: str, position: int) -> int:
             if depth == 0:
                 return index
             depth -= 1
+        elif depth == 0 and _GAME_END_RE.match(text, index):
+            return index
         index += 1
-
-    tail = RESULT_TAIL_RE.search(text, position)
-    return tail.start() if tail else len(text)
+    return len(text)
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +281,7 @@ def unwrap_at(text: str, position: int) -> OperationResult:
     """Ctrl+Shift+K -- tira os delimitadores em volta do cursor."""
     found = find_enclosing_delimiter(text, position)
     if not found:
-        return OperationResult([], "O cursor não esta dentro dé um comentário nem dé uma variante.")
+        return OperationResult([], "O cursor não está dentro de um comentário nem de uma variante.")
 
     open_index, close_index, kind = found
     body = text[open_index + 1 : close_index].strip()
@@ -323,7 +324,7 @@ def paragraph_to_comment(text: str, position: int, ast: GameAST) -> OperationRes
 
     start, end = _trim_selection(text, lower, upper)
     if start >= end:
-        return OperationResult([], "Não ha prosa solta sob o cursor.")
+        return OperationResult([], "Não há prosa solta sob o cursor.")
 
     return wrap_as_comment(text, start, end)
 
@@ -356,7 +357,7 @@ def insert_comment(text: str, move: MoveNode, body: str, *, before: bool) -> Ope
     """
     body = _prose_as_comment_body(body)
     if not body:
-        return OperationResult([], "Não ha texto para colar como comentário.")
+        return OperationResult([], "Não há texto para colar como comentário.")
 
     position = move.start_index if before else _skip_trailing_nags(text, move.san_end_index)
     if not 0 <= position <= len(text):
@@ -397,7 +398,7 @@ def renumber_document(text: str, ast: GameAST) -> OperationResult:
     """Ctrl+R -- reescreve todos os numeros de lance a partir do tabuleiro.
 
     Conserta de uma vez os `10... .` herdados do OCR, os numeros que faltam
-    depois dé uma variante e a numeracao que o livro trouxe errada.
+    depois de uma variante e a numeracao que o livro trouxe errada.
     """
     edits: list[TextEdit] = []
 
@@ -474,7 +475,7 @@ def promote_variation(text: str, ast: GameAST, owner: MoveNode, variation_index:
 
     demoted = " ".join(part for part in (demoted_head, mainline_tail) if part)
     if not demoted:
-        return OperationResult([], "Não ha linha principal para trocar com a variante.")
+        return OperationResult([], "Não há linha principal para trocar com a variante.")
 
     # A regiao comeca colada ao lance ancora; sem isto sairia `e52.Bc4`.
     separator = "" if region_start == 0 or text[region_start - 1].isspace() else " "
@@ -489,7 +490,7 @@ def promote_variation(text: str, ast: GameAST, owner: MoveNode, variation_index:
 
 
 def move_variation(text: str, owner: MoveNode, variation_index: int, delta: int) -> OperationResult:
-    """Sobe ou descé uma variante entre as irmas do mesmo lance.
+    """Sobe ou desce uma variante entre as irmas do mesmo lance.
 
     A ordem das variantes nao e decorativa: em livro, a primeira e a principal
     alternativa e as seguintes sao secundarias. Trocar duas de lugar e so trocar
@@ -632,16 +633,13 @@ def set_move_annotations(text: str, move: MoveNode, annotations: VisualAnnotatio
     so os comandos `[%cal]`/`[%csl]` sao trocados; se nao tem, um comentario
     novo nasce logo depois do lance.
     """
-    insert_at = move.san_end_index
-    if not 0 <= insert_at <= len(text):
+    if not 0 <= move.san_end_index <= len(text):
         return OperationResult([], "Lance fora do texto.")
 
-    cursor = insert_at
-    while cursor < len(text) and text[cursor] in " \t":
-        cursor += 1
-
-    if cursor < len(text) and text[cursor] == "{":
-        end = comment_span_end(text, cursor)
+    insert_at = _skip_trailing_nags(text, move.san_end_index)
+    comment = _comment_starting_at(text, insert_at)
+    if comment is not None:
+        cursor, end = comment
         body = text[cursor:end].strip("{}")
         updated = apply_annotations(body, annotations)
         if not updated:
@@ -657,7 +655,7 @@ def set_move_annotations(text: str, move: MoveNode, annotations: VisualAnnotatio
 
     commands = format_annotations(annotations)
     if not commands:
-        return OperationResult([], "Não ha anotação para gravar.")
+        return OperationResult([], "Não há anotação para gravar.")
 
     return OperationResult(
         [TextEdit(insert_at, insert_at, " {" + commands + "}")],

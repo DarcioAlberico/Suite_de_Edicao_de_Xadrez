@@ -1280,7 +1280,10 @@ class TestNenhumPortaoEscreveNaSessaoDeQuemORoda:
         lugar errado -- e é exatamente assim que a do ciclo 10 ficou desatualizada."""
         janela = raiz_do_tronco / "src" / "chess_diagram_ocr" / "qt" / "janela.py"
         fonte = janela.read_text(encoding="utf-8")
-        assert 'CAMINHO_DO_ESTADO = PROJECT_ROOT / "data" / "janela.json"' in fonte
+        assert 'CAMINHO_DO_ESTADO = DATA_DIR / "janela.json"' in fonte
+        # e a pasta continua sendo a `data/` do tronco, salvo `CVOFF_DATA_DIR`
+        config = (janela.parent.parent / "config.py").read_text(encoding="utf-8")
+        assert 'DATA_DIR = _pasta_pedida(ENV_DATA_DIR, PROJECT_ROOT / "data")' in config
 
 
 class TestTodasAsDensidades:

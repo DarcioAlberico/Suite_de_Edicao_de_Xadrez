@@ -282,8 +282,8 @@ def test_the_annotation_tail_becomes_the_nodes_nags():
     score, why = game_from_paragraph(paragraph, FEN)
     assert why == "game"
     assert _sans(score) == ["g5", "g3", "gxf4", "gxf4", "Rg8", "f5"]
-    # 19...g5 is Black's: $23 would be Black's zugzwang; 22.f5 is White's: $22.
-    assert _nags(score) == [(5,), (16,), (), (15,), (1,), (22,)]
+    # 22 f5⨀ is White's move and Black is the one in zugzwang: $23, as the PGN writer says.
+    assert _nags(score) == [(5,), (16,), (), (15,), (1,), (23,)]
 
 
 def test_a_move_without_a_tail_has_no_nags():
@@ -303,3 +303,12 @@ def test_the_book_symbol_aliases_of_the_informator_font_are_nags():
     # A check mark or an OCR remnant in the tail is skipped, not fatal.
     assert nags_from_suffix("+±") == (16,)
     assert nags_from_suffix("~!") == (1,)
+
+
+def test_a_diagram_filled_in_by_the_reviewer_anchors_the_game():
+    """The machine located the board and read nothing; the person typed the position."""
+    unread = Diagram(fen=FEN, recognition=RecognitionResult(fen=None))
+    by_hand = replace(unread, provenance=Provenance(verified_by_human=True))
+    moves = _movetext("19... g5 20 g3 gxf4 21 gxf4 Rg8 22 f5")
+    assert isinstance(attach_games([by_hand, moves])[-1], GameScore)
+    assert not isinstance(attach_games([unread, moves])[-1], GameScore)
