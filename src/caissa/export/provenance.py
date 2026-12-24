@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from caissa.core.atomic import write_text_atomically
 from caissa.core.model import Diagram, Document, GameScore
 
 __all__ = [
@@ -212,12 +213,9 @@ def write_sidecar(document: Document, output_path: Path | str, *, format_name: s
             record["key"] = str(key_of(record))
     verify(records)
     destination = sidecar_path(output_path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with destination.open("w", encoding="utf-8") as handle:
-        handle.write(json.dumps(header.as_dict(), ensure_ascii=False) + "\n")
-        for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-    return destination
+    lines = [json.dumps(header.as_dict(), ensure_ascii=False)]
+    lines += [json.dumps(record, ensure_ascii=False, default=str) for record in records]
+    return write_text_atomically(destination, "\n".join(lines) + "\n")
 
 
 def read_sidecar(path: Path | str) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:

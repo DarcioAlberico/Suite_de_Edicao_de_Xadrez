@@ -55,6 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from caissa.core.atomic import write_text_atomically
 from caissa.core.chess.notation_tables import FIGURINE_BLACK, FIGURINE_WHITE, FigurineSet, PieceType
 from caissa.core.model import (
     Block,
@@ -759,14 +760,12 @@ class PdfImporter:
         if self.options.asset_dir is not None and self.report.ocr_traces:
             import json
 
-            target = Path(self.options.asset_dir) / "ocr_trace.json"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(json.dumps(
+            write_text_atomically(Path(self.options.asset_dir) / "ocr_trace.json", json.dumps(
                 {"pages": self.report.ocr_traces,
                  "review_items": [_review_item_dict(i) for i in self.report.review_items],
                  "prose_lang": self.report.prose_lang,
                  "notation_lang": self.report.notation_lang},
-                ensure_ascii=False, indent=1), encoding="utf-8")
+                ensure_ascii=False, indent=1))
         return ImportResult(document=document, report=self.report)
 
     def _check_cancel(self) -> None:

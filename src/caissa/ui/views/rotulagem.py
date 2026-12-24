@@ -73,6 +73,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from caissa.core.atomic import write_text_atomically
 from caissa.ui.theme import pele
 from caissa.ocr.labeling import LabelProject, LineLabel, LineStatus, PageLabels, RegionLabel
 from caissa.ocr.labeling.model import DiagramLabel
@@ -1521,11 +1522,11 @@ class PainelDeRotulagem(QWidget):
         self.save()
         rows = corrections(self.project)
         pairs = calibration_pairs(self.project)
-        (self.project.root / "corrections.json").write_text(
-            json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8"
+        write_text_atomically(
+            self.project.root / "corrections.json", json.dumps(rows, ensure_ascii=False, indent=1)
         )
-        (self.project.root / "calibration_pairs.json").write_text(
-            json.dumps(pairs, ensure_ascii=False, indent=1), encoding="utf-8"
+        write_text_atomically(
+            self.project.root / "calibration_pairs.json", json.dumps(pairs, ensure_ascii=False, indent=1)
         )
         QMessageBox.information(
             self,

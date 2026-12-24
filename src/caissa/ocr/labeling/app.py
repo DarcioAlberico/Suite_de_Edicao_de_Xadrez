@@ -40,6 +40,7 @@ from typing import Any
 
 from PIL import Image, ImageTk
 
+from caissa.core.atomic import write_text_atomically
 from caissa.ocr.labeling import (
     LabelProject,
     LineLabel,
@@ -1269,11 +1270,11 @@ class LabelWindow:
         self.save()
         rows = corrections(self.project)
         pairs = calibration_pairs(self.project)
-        (self.project.root / "corrections.json").write_text(
-            json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8"
+        write_text_atomically(
+            self.project.root / "corrections.json", json.dumps(rows, ensure_ascii=False, indent=1)
         )
-        (self.project.root / "calibration_pairs.json").write_text(
-            json.dumps(pairs, ensure_ascii=False, indent=1), encoding="utf-8"
+        write_text_atomically(
+            self.project.root / "calibration_pairs.json", json.dumps(pairs, ensure_ascii=False, indent=1)
         )
         messagebox.showinfo(
             "Correções",

@@ -629,3 +629,13 @@ def test_the_round_trip_loses_nothing_undeclared(tmp_path: Path) -> None:
     report = export_then_reimport(document, "docx", directory=tmp_path)
     assert not report.undeclared_missing, report
     assert not report.silent_losses, report
+
+
+@pytest.mark.parametrize("target", ["autor@example.org", "mailto:autor@example.org"])
+def test_a_mail_link_opens_the_mail_program(tmp_path: Path, target: str) -> None:
+    link = Link(target=target, kind=LinkKind.EMAIL, content=(Text(content="escreva"),))
+    path = DocxExporter().export(Document(body=(_p(link),)), tmp_path / "l.docx").path
+    with zipfile.ZipFile(path) as package:
+        rels = ET.fromstring(package.read("word/_rels/document.xml.rels"))
+    links = [rel.get("Target") for rel in rels if rel.get("Type", "").endswith("/hyperlink")]
+    assert links == ["mailto:autor@example.org"]

@@ -2278,7 +2278,10 @@ class _Body:
             bookmark = xml_attr(_anchor_bookmark(name))
             return f'<w:hyperlink w:anchor="{bookmark}">{body}</w:hyperlink>'
         relationship = f"rIdLnk{len(self.relationships) + 1}"
-        self.relationships.append((relationship, f"{R}/hyperlink", node.target))
+        target = node.target
+        if node.kind is LinkKind.EMAIL and not target.startswith("mailto:"):
+            target = f"mailto:{target}"
+        self.relationships.append((relationship, f"{R}/hyperlink", target))
         return f'<w:hyperlink r:id="{relationship}">{body}</w:hyperlink>'
 
     def _inline_move(self, node: Move, inherited: RunProps | None = None) -> str:
