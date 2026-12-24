@@ -1641,13 +1641,13 @@ class _Sala:
 
 
 def _dialogo_de_colar(sala: _Sala) -> list[tuple[str, Any]]:
-    from chess_diagram_ocr.qt.painel_de_estudo import _JanelaDeColar
+    from chess_diagram_ocr.qt.sala_arquivos import JanelaDeColar
 
-    return [("_JanelaDeColar (Estudo | Colar)", _JanelaDeColar(sala.estudo, lambda _t: None))]
+    return [("JanelaDeColar (Estudo | Colar)", JanelaDeColar(sala.estudo, lambda _t: None))]
 
 
 def _dialogo_de_colecao(sala: _Sala) -> list[tuple[str, Any]]:
-    from chess_diagram_ocr.qt.painel_de_estudo import _JanelaDeColecao
+    from chess_diagram_ocr.qt.sala_arquivos import _JanelaDeColecao
 
     return [
         (
@@ -1659,7 +1659,7 @@ def _dialogo_de_colecao(sala: _Sala) -> list[tuple[str, Any]]:
 
 def _dialogo_de_partidas_da_posicao(sala: _Sala) -> list[tuple[str, Any]]:
     from chess_diagram_ocr import estudo_partidas
-    from chess_diagram_ocr.qt.painel_de_estudo import _JanelaDePartidas
+    from chess_diagram_ocr.qt.sala_partidas import _JanelaDePartidas
 
     resposta = estudo_partidas.consultar(None, "")
     return [("_JanelaDePartidas (Estudo | Partidas)", _JanelaDePartidas(sala.estudo, resposta))]
@@ -1723,13 +1723,9 @@ da fase 5 (ciclo 5) disse que não o mediu «com bases bastantes para rolar».""
 
 
 def _dialogo_de_bases(sala: _Sala) -> list[tuple[str, Any]]:
-    import atexit
-    import shutil
-
     from chess_diagram_ocr.qt.dialogos import DialogoDeBases
 
-    pasta = Path(tempfile.mkdtemp(prefix="portao_teclado_bases_"))
-    atexit.register(shutil.rmtree, pasta, ignore_errors=True)
+    pasta = _pasta_descartavel()
     for k in range(BASES_DE_MENTIRA):
         (pasta / f"base_{k:02d}.pgn").write_bytes(b"x" * (1000 + k))
     return [
@@ -1779,6 +1775,146 @@ def _controlador_de_treino(sala: _Sala) -> list[tuple[str, Any]]:
     ]
 
 
+def _pasta_descartavel() -> Path:
+    """Onde o diálogo que grava (ou só lê) arquivo aponta: nunca os dados de quem roda o portão."""
+    import atexit
+    import shutil
+
+    pasta = Path(tempfile.mkdtemp(prefix="portao_teclado_"))
+    atexit.register(shutil.rmtree, pasta, ignore_errors=True)
+    return pasta
+
+
+def _caminhos_do_dataset(pasta: Path) -> tuple[Path, Path, Path]:
+    return pasta / "labels.csv", pasta / "samples", pasta / "splits.csv"
+
+
+def _dialogo_da_arvore(sala: _Sala) -> list[tuple[str, Any]]:
+    from chess_diagram_ocr.qt.arvore_de_aberturas import DialogoDaArvore
+
+    arvore = _pasta_descartavel() / "aberturas.sqlite"
+    return [("DialogoDaArvore (Estudo | Árvore)", DialogoDaArvore(sala.janela, arvore=arvore))]
+
+
+def _dialogo_da_fila(sala: _Sala) -> list[tuple[str, Any]]:
+    from chess_diagram_ocr.qt.fila_de_livros import DialogoDaFila
+
+    pasta = _pasta_descartavel()
+    dialogo = DialogoDaFila(sala.janela, destino=pasta / "PGN", pasta_inicial=pasta)
+    return [("DialogoDaFila (Fila de livros)", dialogo)]
+
+
+def _dialogo_da_profundidade(sala: _Sala) -> list[tuple[str, Any]]:
+    from chess_diagram_ocr.qt.analise_da_partida import DialogoDaProfundidade
+
+    dialogo = DialogoDaProfundidade(sala.estudo, lances=1)
+    return [("DialogoDaProfundidade (Estudo | Analisar)", dialogo)]
+
+
+def _dialogo_de_busca_de_partidas(sala: _Sala) -> list[tuple[str, Any]]:
+    from chess_diagram_ocr.qt.busca_de_partidas import DialogoDeBusca
+
+    indice = _pasta_descartavel() / "indice.sqlite"
+    dialogo = DialogoDeBusca(sala.janela, indice=indice)
+    return [("DialogoDeBusca (Estudo | Buscar partidas)", dialogo)]
+
+
+def _dialogo_do_lote(sala: _Sala) -> list[tuple[str, Any]]:
+    from chess_diagram_ocr.qt.lote_de_diagramas import DialogoDoLote
+    from chess_diagram_ocr.ui.lote_de_diagramas import ItemDoLote
+
+    itens = (ItemDoLote(fen="8/8/8/8/8/8/8/K6k", livro="livro", pagina=1, diagrama=1),)
+    dialogo = DialogoDoLote(sala.janela, itens=itens, pasta=_pasta_descartavel())
+    return [("DialogoDoLote (Exportar em lote)", dialogo)]
+
+
+def _dialogo_do_motor(sala: _Sala) -> list[tuple[str, Any]]:
+    from chess_diagram_ocr.qt.preferencias import DialogoDoMotor
+
+    dialogo = DialogoDoMotor(sala.estudo, memoria_mb=8192, nucleos=8)
+    return [("DialogoDoMotor (Motor | Opções)", dialogo)]
+
+
+def _dialogo_da_analise(sala: _Sala) -> list[tuple[str, Any]]:
+    from chess_diagram_ocr.qt.analise_da_partida import JanelaDaAnalise
+
+    dialogo = JanelaDaAnalise(sala.estudo, [], ir_para=lambda _p: None)
+    return [("JanelaDaAnalise (Estudo | Análise)", dialogo)]
+
+
+def _dialogo_de_correcao_no_livro(sala: _Sala) -> list[tuple[str, Any]]:
+    """Sem caderno: ele só é lido nos botões, e o portão não aperta botão nenhum."""
+    from chess_diagram_ocr.qt.correcao_no_livro import JanelaDeCorrecaoNoLivro
+
+    dialogo = JanelaDeCorrecaoNoLivro(sala.texto, None)
+    return [("JanelaDeCorrecaoNoLivro (Texto | Corrigir)", dialogo)]
+
+
+def _dialogo_de_importacao(sala: _Sala) -> list[tuple[str, Any]]:
+    from chess_diagram_ocr.qt.importador_de_imagens import JanelaDeImportacao
+
+    pasta = _pasta_descartavel()
+    dialogo = JanelaDeImportacao(
+        sala.janela,
+        caminhos=lambda: _caminhos_do_dataset(pasta),
+        modelo=lambda: pasta / "modelo.pt",
+        diretorio_dos_lotes=pasta / "importacao",
+        arquivo_de_marcas=pasta / "marcas.json",
+    )
+    return [("JanelaDeImportacao (Dataset | Importar)", dialogo)]
+
+
+def _dialogo_de_treino_de_taticas(sala: _Sala) -> list[tuple[str, Any]]:
+    """Com um exercício, porque o produto não abre a janela sem nenhum. Sem motor."""
+    from chess_diagram_ocr import taticas
+    from chess_diagram_ocr.qt.painel_de_treino import JanelaDeTreino
+
+    exercicio = taticas.Exercicio(
+        fen="6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1",
+        lances=("Rd8#",),
+        procedencia=taticas.Procedencia(livro="livro", pagina=0, diagrama=0),
+    )
+    dialogo = JanelaDeTreino(sala.estudo, exercicios=[exercicio])
+    return [("JanelaDeTreino (Estudo | Treinar táticas)", dialogo)]
+
+
+def _dialogo_do_cabecalho(sala: _Sala) -> list[tuple[str, Any]]:
+    import chess.pgn
+    from chess_diagram_ocr.qt.sala_cabecalho import JanelaDoCabecalho
+
+    dialogo = JanelaDoCabecalho(sala.estudo, chess.pgn.Game().headers, lambda _d: None)
+    return [("JanelaDoCabecalho (Estudo | Cabeçalho)", dialogo)]
+
+
+def _dialogo_do_modelo_de_marcas(sala: _Sala) -> list[tuple[str, Any]]:
+    """Aberta por `abrir`, como o produto. Nenhum treino começa sem o botão."""
+    from chess_diagram_ocr.qt.treino_de_marcas import JanelaDoModeloDeMarcas
+
+    pasta = _pasta_descartavel()
+    dialogo = JanelaDoModeloDeMarcas(
+        sala.janela,
+        caminhos=lambda: _caminhos_do_dataset(pasta),
+        anotacoes=pasta / "marcas.json",
+        teste=pasta / "teste.json",
+        modelo_instalado=lambda: pasta / "marcas.pt",
+        experimentos=pasta / "experimentos",
+    )
+    dialogo.abrir()
+    return [("JanelaDoModeloDeMarcas (Modelo de marcas)", dialogo)]
+
+
+def _dialogo_dos_que_faltam(sala: _Sala) -> list[tuple[str, Any]]:
+    """O dono é o `LivroComPgn`; a lista só lê dele a janela-mãe e o índice do PGN."""
+    from types import SimpleNamespace
+
+    from chess_diagram_ocr import livro_com_pgn as lp
+    from chess_diagram_ocr.qt.livro_com_pgn import _ListaDosQueFaltam
+
+    dono = SimpleNamespace(_pai=sala.janela, indice=SimpleNamespace(nos=[]))
+    faltam = [lp.DiagramaDoLivro(pagina=1, legenda="Diagrama 1", fen="8/8/8/8/8/8/8/K6k w - - 0 1")]
+    return [("_ListaDosQueFaltam (Livro | Faltam)", _ListaDosQueFaltam(dono, faltam))]
+
+
 RECEITAS: dict[str, Any] = {
     "ControladorDeTreino": _controlador_de_treino,
     "DialogoDeBases": _dialogo_de_bases,
@@ -1790,9 +1926,22 @@ RECEITAS: dict[str, Any] = {
     "JanelaDeAtalhos": _dialogo_de_atalhos,
     "JanelaDeBusca": _dialogo_de_busca,
     "JanelaDeEstatisticas": _dialogo_de_estatisticas,
-    "_JanelaDeColar": _dialogo_de_colar,
+    "DialogoDaArvore": _dialogo_da_arvore,
+    "DialogoDaFila": _dialogo_da_fila,
+    "DialogoDaProfundidade": _dialogo_da_profundidade,
+    "DialogoDeBusca": _dialogo_de_busca_de_partidas,
+    "DialogoDoLote": _dialogo_do_lote,
+    "DialogoDoMotor": _dialogo_do_motor,
+    "JanelaDaAnalise": _dialogo_da_analise,
+    "JanelaDeColar": _dialogo_de_colar,
+    "JanelaDeCorrecaoNoLivro": _dialogo_de_correcao_no_livro,
+    "JanelaDeImportacao": _dialogo_de_importacao,
+    "JanelaDeTreino": _dialogo_de_treino_de_taticas,
+    "JanelaDoCabecalho": _dialogo_do_cabecalho,
+    "JanelaDoModeloDeMarcas": _dialogo_do_modelo_de_marcas,
     "_JanelaDeColecao": _dialogo_de_colecao,
     "_JanelaDePartidas": _dialogo_de_partidas_da_posicao,
+    "_ListaDosQueFaltam": _dialogo_dos_que_faltam,
 }
 """`nome da classe -> como abri-la para medir`. **As chaves são cobradas contra o produto.**
 
