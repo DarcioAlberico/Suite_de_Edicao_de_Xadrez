@@ -12,11 +12,13 @@ grammar and the reviewer would notice.  A folding table is small, explicit and t
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
+from typing import Any
 
-from caissa.ocr.types import OcrLine, OcrResult, OcrWord
+from caissa.ocr.types import BBox, OcrLine, OcrResult, OcrWord
 
-__all__ = ["LIGATURES", "fold_ligatures", "fold_result", "text_layer_flags"]
+__all__ = ["LIGATURES", "fold_ligatures", "fold_result", "page_box", "text_layer_flags"]
 
 LIGATURES: dict[str, str] = {
     "ﬀ": "ff",
@@ -66,6 +68,16 @@ def fold_result(result: OcrResult) -> OcrResult:
 #: uses when it is given none.
 _MODE_FLAGS = {"text": "TEXTFLAGS_TEXT", "dict": "TEXTFLAGS_DICT", "rawdict": "TEXTFLAGS_RAWDICT",
                "words": "TEXTFLAGS_WORDS", "blocks": "TEXTFLAGS_BLOCKS"}
+
+
+def page_box(page: Any, box: Sequence[float]) -> BBox:
+    """A ``get_text`` box where the reader sees it: MuPDF gives it before the page's rotation."""
+    if not page.rotation:
+        return BBox.from_edges(*box)
+    import pymupdf
+
+    rect = pymupdf.Rect(box) * page.rotation_matrix
+    return BBox.from_edges(rect.x0, rect.y0, rect.x1, rect.y1)
 
 
 def text_layer_flags(mode: str = "text") -> int:

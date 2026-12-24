@@ -273,7 +273,7 @@ def lines_from_result(result: OcrResult) -> tuple[LayoutLine, ...]:
 
 def lines_from_pdf_page(page: Any, *, scale: float = 1.0) -> tuple[LayoutLine, ...]:
     """Layout input straight from a PyMuPDF page, bypassing OCR."""
-    from ..engines.normalize import text_layer_flags
+    from ..engines.normalize import page_box, text_layer_flags
 
     out: list[LayoutLine] = []
     data = page.get_text("dict", flags=text_layer_flags("dict"))   # A14: ligatures expanded
@@ -287,7 +287,7 @@ def lines_from_pdf_page(page: Any, *, scale: float = 1.0) -> tuple[LayoutLine, .
             size = max((s.get("size", 0.0) for s in line.get("spans", [])),
                        default=0.0)
             out.append(LayoutLine(
-                box=BBox.from_edges(*(line.get("bbox") or (0, 0, 0, 0))).scaled(scale),
+                box=page_box(page, line.get("bbox") or (0, 0, 0, 0)).scaled(scale),
                 text=text, font_size=size * scale, source=line,
             ))
     return tuple(out)
