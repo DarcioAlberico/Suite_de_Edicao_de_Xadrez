@@ -20,6 +20,8 @@ from pathlib import Path
 import chess
 import chess.pgn
 
+from caissa.core.atomic import write_text_atomically
+
 from .move_tree import render_game_pgn
 from .parser import GameAST, MoveNode
 
@@ -136,7 +138,7 @@ def build_pgn(ast: GameAST, start_fen: str = chess.STARTING_FEN) -> tuple[str, R
 def write_pgn(path: Path, pgn_text: str) -> None:
     if not pgn_text.endswith("\n"):
         pgn_text += "\n"
-    path.write_text(pgn_text, encoding="utf-8")
+    write_text_atomically(path, pgn_text)
 
 
 # ---------------------------------------------------------------------------

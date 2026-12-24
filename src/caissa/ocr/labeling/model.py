@@ -21,6 +21,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from caissa.core.atomic import write_text_atomically
 from caissa.ocr.golden import Partition, partition_for
 
 __all__ = [
@@ -599,15 +600,15 @@ class LabelProject:
             "saved_at": _now(),
             "pages": sorted(self.pages),
         }
-        (self.root / "project.json").write_text(
-            json.dumps(index, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        write_text_atomically(
+            self.root / "project.json", json.dumps(index, ensure_ascii=False, indent=1) + "\n"
         )
         kept = set()
         for key, page in self.pages.items():
             target = self._page_file(self.root, key)
             kept.add(target.name)
-            target.write_text(
-                json.dumps(page.as_dict(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+            write_text_atomically(
+                target, json.dumps(page.as_dict(), ensure_ascii=False, indent=1) + "\n"
             )
         for stale in (self.root / "pages").glob("*.json"):
             if stale.name not in kept:

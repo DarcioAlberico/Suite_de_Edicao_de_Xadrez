@@ -185,3 +185,38 @@ def test_index_rows_and_preflight_restrict_to_the_book(tmp_path: Path):
     assert info["by_partition"] == {"dev": 1, "calib": 1}
     assert "problem" in info, "no base model in the fake tessdata"
     assert FineTuneConfig(documents=("Livro A",)).as_dict()["documents"] == ["Livro A"]
+
+
+VOLUMES = ("Karpov A - Chess Combinations -World Champions-1 (2011)",
+           "Karpov A - Chess Combinations -World Champions-2 (2011)")
+
+
+def test_two_volumes_of_one_work_do_not_share_a_folder(tmp_path: Path):
+    """The first 40 characters of both titles are the same, and the second book used to erase
+    the cipher the first had proved."""
+    from caissa.ocr.notation.book_cipher import CIPHER_FILE, BookCipher
+
+    for title in VOLUMES:
+        BookCipher(fingerprint=title, document=title).save(book_dir(tmp_path, title) / CIPHER_FILE)
+    for title in VOLUMES:
+        kept = BookCipher.load(book_dir(tmp_path, title) / CIPHER_FILE, fingerprint=title)
+        assert kept is not None
+        assert kept.document == title
+
+
+def test_a_folder_from_before_the_hash_stays_with_its_book(tmp_path: Path):
+    from caissa.ocr.notation.book_cipher import CIPHER_FILE, BookCipher
+
+    first, second = VOLUMES
+    old = tmp_path / "livros" / book_slug(second)
+    BookCipher(document=second).save(old / CIPHER_FILE)
+    assert book_dir(tmp_path, second) == old
+    assert book_dir(tmp_path, first) != old
+
+
+def test_a_cipher_file_that_is_not_a_table_is_no_cipher(tmp_path: Path):
+    from caissa.ocr.notation.book_cipher import BookCipher
+
+    path = tmp_path / "cipher.json"
+    path.write_text("[]", encoding="utf-8")
+    assert BookCipher.load(path) is None

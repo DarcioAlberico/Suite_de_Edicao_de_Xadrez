@@ -34,6 +34,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from caissa.core.atomic import write_text_atomically
+
 from .golden import Partition, partition_for
 
 __all__ = [
@@ -432,9 +434,7 @@ class ReviewQueue:
         region.  A page the guard calls blind is withheld and counted.
         """
         out: list[dict[str, Any]] = []
-        for entry in self.log:
-            if entry.action not in (Action.ACCEPT, Action.EDIT):
-                continue
+        for entry in self._truths():
             item = self._item(entry.key)
             if self.blind(item.document, item.page_index):
                 continue
@@ -447,17 +447,21 @@ class ReviewQueue:
         return out
 
     def withheld(self) -> int:
-        return sum(1 for e in self.log if e.action in (Action.ACCEPT, Action.EDIT)
-                   and self.blind(self._item(e.key).document, self._item(e.key).page_index))
+        return sum(1 for e in self._truths()
+                   if self.blind(self._item(e.key).document, self._item(e.key).page_index))
+
+    def _truths(self) -> list[AuditEntry]:
+        """The readings that stand: the log keeps the ones the reviewer went back on."""
+        return [e for e in self.decided().values() if e.action in (Action.ACCEPT, Action.EDIT)]
 
     def save(self, path: Path | str) -> None:
-        Path(path).write_text(json.dumps({
+        write_text_atomically(path, json.dumps({
             "reviewer": self.reviewer,
             "items": [i.as_dict() for i in self.items],
             "log": [e.as_dict() for e in self.log],
             "seconds_per_page": {f"{d}:{p}": round(s, 2)
                                  for (d, p), s in self._page_seconds.items()},
-        }, ensure_ascii=False, indent=1), encoding="utf-8")
+        }, ensure_ascii=False, indent=1))
 
     # -- helpers ----------------------------------------------------------- #
 
@@ -621,11 +625,8 @@ class ReviewDecisions:
         return {"document": self.document, "entries": [d.as_dict() for d in self.entries]}
 
     def save(self, path: Path | str) -> Path:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(self.as_dict(), ensure_ascii=False, indent=1),
-                          encoding="utf-8")
-        return target
+        return write_text_atomically(
+            path, json.dumps(self.as_dict(), ensure_ascii=False, indent=1))
 
     @classmethod
     def load(cls, path: Path | str) -> ReviewDecisions:

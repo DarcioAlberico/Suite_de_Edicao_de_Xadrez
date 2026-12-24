@@ -46,6 +46,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from caissa.core.atomic import write_text_atomically
+
 __all__ = [
     "ENV_ROOT",
     "IOU_FLOOR",
@@ -240,12 +242,8 @@ class DiagramDecisions:
         return {"document": self.document, "items": [d.as_dict() for d in self.items]}
 
     def save(self, path: Path | str) -> Path:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(target.suffix + ".tmp")
-        tmp.write_text(json.dumps(self.as_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(target)
-        return target
+        return write_text_atomically(
+            path, json.dumps(self.as_dict(), ensure_ascii=False, indent=1))
 
     @classmethod
     def load(cls, path: Path | str) -> DiagramDecisions:
@@ -318,7 +316,8 @@ def _locked(path: Path, *, timeout_s: float = 10.0, stale_s: float = 60.0) -> It
             except OSError:
                 pass
             if time.monotonic() > deadline:
-                raise TimeoutError(f"decisões de {path.name} presas por outro processo ({lock})")
+                raise TimeoutError(
+                    f"decisões de {path.name} presas por outro processo ({lock})") from None
             time.sleep(0.05)
     try:
         os.close(fd)

@@ -66,6 +66,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from caissa.core.atomic import write_text_atomically
+
 __all__ = ["CIPHER_FILE", "DEFAULT_MIN_SUPPORT", "DEFAULT_WINDOW_PAGES", "STYLE_ANY",
            "BookCipher", "CipherEntry", "body_size_of", "size_class"]
 
@@ -395,17 +397,17 @@ class BookCipher:
             data = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
+        if not isinstance(data, Mapping):
+            return None
         table = cls.from_dict(data)
         if fingerprint and table.fingerprint and table.fingerprint != fingerprint:
             return None
         return table
 
     def save(self, path: Path | str) -> Path:
-        file = Path(path)
-        file.parent.mkdir(parents=True, exist_ok=True)
         self.updated_at = datetime.now(UTC).isoformat(timespec="seconds")
-        file.write_text(json.dumps(self.as_dict(), ensure_ascii=False, indent=1) + "\n",
-                        encoding="utf-8")
+        file = write_text_atomically(
+            path, json.dumps(self.as_dict(), ensure_ascii=False, indent=1) + "\n")
         self.dirty = False
         return file
 

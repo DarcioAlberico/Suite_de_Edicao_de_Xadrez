@@ -449,3 +449,17 @@ def test_a_saved_queue_loads_with_its_log_and_clock(tmp_path):
     assert [i.key for i in again.items] == [i.key for i in queue.items]
     assert [e.key for e in again.pending()] == [e.key for e in queue.pending()]
     assert again.seconds_per_page().keys() == queue.seconds_per_page().keys()
+
+
+def test_only_the_reading_that_stands_becomes_truth():
+    """The reviewer went back on the first text and kept the second item as a picture: the
+    calibration used to learn all three."""
+    queue = ReviewQueue.from_import(_report(), document="livro", reviewer="ana",
+                                    blind=lambda document, page: False)
+    edited = next(i.key for i in queue.items if i.text == "the r0ok belongs")
+    dropped = next(i.key for i in queue.items if i.text.startswith("1.e4"))
+    queue.decide(edited, Action.EDIT, text="the rook belong")
+    queue.decide(edited, Action.EDIT, text="the rook belongs")
+    queue.decide(dropped, Action.EDIT, text="1.e4 e5")
+    queue.decide(dropped, Action.KEEP_IMAGE)
+    assert [row["truth"] for row in queue.corrections()] == ["the rook belongs"]

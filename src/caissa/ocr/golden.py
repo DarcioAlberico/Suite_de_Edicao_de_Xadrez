@@ -36,6 +36,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from caissa.core.atomic import write_text_atomically
+
 from .metrics import move_tokens, normalise
 
 __all__ = [
@@ -398,11 +400,8 @@ def load_manifest(path: Path | str, *, include_blind: bool = False) -> GoldenMan
 
 
 def save_manifest(manifest: GoldenManifest, path: Path | str) -> None:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8") as handle:
-        json.dump(manifest.as_dict(), handle, ensure_ascii=False, indent=1)
-        handle.write("\n")
+    write_text_atomically(
+        path, json.dumps(manifest.as_dict(), ensure_ascii=False, indent=1) + "\n")
 
 
 def items_sorted(items: Sequence[GoldenItem]) -> list[GoldenItem]:

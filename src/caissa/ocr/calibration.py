@@ -36,6 +36,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from caissa.core.atomic import write_text_atomically
+
 from .metrics import brier_score, expected_calibration_error
 
 __all__ = [
@@ -225,8 +227,8 @@ class CalibrationSet:
         }
 
     def save(self, path: Path | str) -> None:
-        Path(path).write_text(json.dumps(self.as_dict(), ensure_ascii=False, indent=1) + "\n",
-                              encoding="utf-8")
+        write_text_atomically(
+            path, json.dumps(self.as_dict(), ensure_ascii=False, indent=1) + "\n")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "CalibrationSet":
