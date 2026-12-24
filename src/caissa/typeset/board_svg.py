@@ -36,18 +36,14 @@ the output, and marks are drawn in the order given. `tests/unit/typeset` asserts
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from enum import Enum
 from functools import lru_cache
-from typing import Callable, Iterable, Literal, Mapping, Sequence
+from typing import Callable, Iterable, Literal, Sequence
 
 from .fonts import (
-    Confidence,
     FontModel,
-    FontNotFoundError,
     LoadedFont,
-    UNICODE_PIECES,
-    get_spec,
     load_font,
 )
 from .outlines import Outline, format_number
@@ -1087,10 +1083,17 @@ def _arrow_path(
     shaft simply stops short of it, so the head keeps its proportions at every board
     size and every arrow length.
     """
+    return _polygon(_arrow_points(x0, y0, x1, y1, shaft, head_len, head_w))
+
+
+def _arrow_points(
+    x0: float, y0: float, x1: float, y1: float, shaft: float, head_len: float, head_w: float
+) -> list[tuple[float, float]]:
+    """The seven corners of the arrow, the head being the middle three; none for a point."""
     dx, dy = x1 - x0, y1 - y0
     length = math.hypot(dx, dy)
     if length < 1e-9:
-        return ""
+        return []
     ux, uy = dx / length, dy / length
     px, py = -uy, ux  # unit normal
 
@@ -1098,7 +1101,7 @@ def _arrow_path(
     bx, by = x1 - ux * head_len, y1 - uy * head_len  # base of the head
     hs, hw = shaft / 2.0, head_w / 2.0
 
-    pts = [
+    return [
         (x0 + px * hs, y0 + py * hs),
         (bx + px * hs, by + py * hs),
         (bx + px * hw, by + py * hw),
@@ -1107,10 +1110,10 @@ def _arrow_path(
         (bx - px * hs, by - py * hs),
         (x0 - px * hs, y0 - py * hs),
     ]
-    d = f"M{_n(pts[0][0])} {_n(pts[0][1])}"
-    for x, y in pts[1:]:
-        d += f"L{_n(x)} {_n(y)}"
-    return d + "Z"
+
+
+def _polygon(pts: list[tuple[float, float]]) -> str:
+    return "M" + "L".join(f"{_n(x)} {_n(y)}" for x, y in pts) + "Z" if pts else ""
 
 
 def _arrow_head_path(
@@ -1128,24 +1131,7 @@ def _arrow_head_path(
     It exists so the head can be drawn a second time, over the pieces, while the shaft
     stays underneath them -- see :data:`MARK_PAINT_ORDER`.
     """
-    dx, dy = x1 - x0, y1 - y0
-    length = math.hypot(dx, dy)
-    if length < 1e-9:
-        return ""
-    ux, uy = dx / length, dy / length
-    px, py = -uy, ux
-    head_len = min(head_len, length * 0.92)
-    bx, by = x1 - ux * head_len, y1 - uy * head_len
-    hw = head_w / 2.0
-    pts = [
-        (bx + px * hw, by + py * hw),
-        (x1, y1),
-        (bx - px * hw, by - py * hw),
-    ]
-    d = f"M{_n(pts[0][0])} {_n(pts[0][1])}"
-    for x, y in pts[1:]:
-        d += f"L{_n(x)} {_n(y)}"
-    return d + "Z"
+    return _polygon(_arrow_points(x0, y0, x1, y1, shaft, head_len, head_w)[2:5])
 
 
 def _elbow_arrow_path(

@@ -24,7 +24,6 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Iterable, Sequence
 
 __all__ = ["MM_TO_PT", "SvgFragment", "parse_svg", "draw_svg", "svg_to_pdf_bytes", "svg_to_png"]
 

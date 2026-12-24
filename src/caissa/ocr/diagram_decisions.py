@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from caissa.core.atomic import write_text_atomically
+from caissa.ocr.types import rect_iou
 
 __all__ = [
     "ENV_ROOT",
@@ -165,16 +166,6 @@ def _side_of(fen: str) -> str:
     return fields[1] if len(fields) > 1 and fields[1] in ("w", "b") else "w"
 
 
-def _iou(a: RectT, b: RectT) -> float:
-    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
-    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
-    if x1 <= x0 or y1 <= y0:
-        return 0.0
-    inter = (x1 - x0) * (y1 - y0)
-    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / union if union > 0 else 0.0
-
-
 @dataclass(frozen=True, slots=True)
 class DiagramDecisions:
     """A book's corrected positions, one per (page, box), matched by overlap on import."""
@@ -197,7 +188,7 @@ class DiagramDecisions:
         """The decision on this page whose box overlaps ``rect`` most, at ``iou`` or above."""
         best, best_iou = None, 0.0
         for decision in self.for_page(page_index):
-            overlap = _iou(decision.rect, rect)
+            overlap = rect_iou(decision.rect, rect)
             if overlap > best_iou:
                 best, best_iou = decision, overlap
         return best if best is not None and best_iou >= iou else None
@@ -207,7 +198,7 @@ class DiagramDecisions:
         kept = tuple(
             d
             for d in self.items
-            if d.page_index != decision.page_index or _iou(d.rect, decision.rect) < IOU_FLOOR
+            if d.page_index != decision.page_index or rect_iou(d.rect, decision.rect) < IOU_FLOOR
         )
         return replace(self, items=(*kept, decision))
 

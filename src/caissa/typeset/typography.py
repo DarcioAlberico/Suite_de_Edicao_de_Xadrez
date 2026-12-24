@@ -33,11 +33,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Iterable, Literal, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 __all__ = [
     "strip_diacritics",
@@ -549,7 +549,7 @@ _NAG_SPACE = re.compile(r"[  ]+(?=[!?]{1,2}(?:\s|$))")
 # all set it closed up, and closing it up also makes the no-break question moot: there is
 # no space left for a line breaker to break at. An earlier version padded both sides with
 # NBSP, which put a visible gap on either side of the dash and made `0–0` read as a score.
-_RESULT_TOKEN = re.compile("(?<![-\d/½])([01½])[   ]*–[   ]*([01½])(?![-\d/½])")
+_RESULT_TOKEN = re.compile(r"(?<![-\d/½])([01½])[   ]*–[   ]*([01½])(?![-\d/½])")
 
 # Informant evaluation symbols. A reader who knows the code reads `±` instantly and
 # `+/-` not at all, so the substitution is worth making -- but only when the face that
@@ -618,7 +618,7 @@ CHECK_MARKS: dict[str, tuple[str, str]] = {
 # The lookahead must also refuse the evaluation symbols, which run *before* this
 # pass: in `h5+-` -> `h5+–` the plus belongs to the evaluation, not to a check,
 # and turning it into a dagger gives `h5†–`.
-_CHECK = re.compile("(?<=[a-h1-8QRBNKO])(\+|#)(?![-+/=\w–—−±∓⩱⩲])")
+_CHECK = re.compile(r"(?<=[a-h1-8QRBNKO])(\+|#)(?![-+/=\w–—−±∓⩱⩲])")
 
 
 def check_marks(text: str, style: str = "ascii", *, can_render=None) -> str:

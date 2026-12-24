@@ -26,6 +26,7 @@ from typing import Iterator, Mapping, Sequence
 
 __all__ = [
     "BBox",
+    "rect_iou",
     "RegionKind",
     "OcrChar",
     "OcrWord",
@@ -500,3 +501,16 @@ class TextRegion:
 # --------------------------------------------------------------------------- #
 # Text helpers used by more than one module
 # --------------------------------------------------------------------------- #
+
+
+def rect_iou(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> float:
+    """How much two ``(x0, y0, x1, y1)`` rectangles are the same place: 0 to 1."""
+    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
+    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    inter = (x1 - x0) * (y1 - y0)
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0

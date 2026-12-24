@@ -37,7 +37,7 @@ import math
 
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, Literal, Mapping, Sequence
+from typing import Iterable, Literal, Mapping
 
 from caissa.core.chess.notation_tables import (
     NotationError,
@@ -46,7 +46,7 @@ from caissa.core.chess.notation_tables import (
     to_language,
 )
 
-from .fonts import LoadedFont, UNICODE_PIECES, load_font
+from .fonts import LoadedFont, load_font
 from .outlines import Outline, format_number
 
 __all__ = [

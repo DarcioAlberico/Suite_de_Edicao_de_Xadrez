@@ -40,7 +40,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import sys
 import warnings
 from dataclasses import dataclass, field, replace
@@ -486,7 +485,6 @@ def search_paths() -> list[Path]:
 
 def find_font_file(spec: ChessFontSpec) -> Path | None:
     """First existing file for ``spec``, or None. Case-insensitive on every platform."""
-    wanted = {n.lower() for n in spec.file_names}
     for root in search_paths():
         if not root.is_dir():
             continue
@@ -500,8 +498,6 @@ def find_font_file(spec: ChessFontSpec) -> Path | None:
             hit = by_lower.get(name.lower())
             if hit is not None:
                 return hit
-        del wanted
-        wanted = {n.lower() for n in spec.file_names}
     return None
 
 
@@ -652,34 +648,25 @@ class LoadedFont:
         Many legacy chess fonts leave ``sCapHeight`` at 0, so a measured fallback --
         the height of the letter 'H', then 0.7 em -- keeps optical sizing sane.
         """
-        try:
-            os2 = self._ttfont["OS/2"]
-            value = float(getattr(os2, "sCapHeight", 0) or 0)
-            if value > 0:
-                return value
-        except Exception:
-            pass
-        h = self.outline("H")
-        if not h.is_empty():
-            _, y0, _, y1 = h.bbox()
-            if y1 > y0:
-                return y1
-        return self.units_per_em * 0.7
+        return self._height("sCapHeight", "H", 0.7)
 
     def x_height(self) -> float:
+        """The same for the lowercase: OS/2, the letter 'x', then 0.5 em."""
+        return self._height("sxHeight", "x", 0.5)
+
+    def _height(self, field: str, letter: str, em_share: float) -> float:
         try:
-            os2 = self._ttfont["OS/2"]
-            value = float(getattr(os2, "sxHeight", 0) or 0)
+            value = float(getattr(self._ttfont["OS/2"], field, 0) or 0)
             if value > 0:
                 return value
         except Exception:
             pass
-        x = self.outline("x")
-        if not x.is_empty():
-            _, y0, _, y1 = x.bbox()
+        outline = self.outline(letter)
+        if not outline.is_empty():
+            _, y0, _, y1 = outline.bbox()
             if y1 > y0:
                 return y1
-        return self.units_per_em * 0.5
+        return self.units_per_em * em_share
 
 
 @lru_cache(maxsize=32)

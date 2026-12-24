@@ -28,6 +28,7 @@ from typing import Any
 from caissa.ocr.golden import Partition
 from caissa.ocr.metrics import move_accounting, normalise
 from caissa.ocr.quality import levenshtein
+from caissa.ocr.types import rect_iou
 
 from .model import LabelProject, LineLabel, PageLabels, RectT
 
@@ -38,18 +39,6 @@ FIGURINES = "♔♕♖♗♘♙♚♛♜♝♞♟"
 MIN_LINE_IOU = 0.5
 TOTAL = "total"
 ProgressFn = Callable[[str], None]
-
-
-def _iou(a: RectT, b: RectT) -> float:
-    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
-    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
-    if x1 <= x0 or y1 <= y0:
-        return 0.0
-    inter = (x1 - x0) * (y1 - y0)
-    area_a = (a[2] - a[0]) * (a[3] - a[1])
-    area_b = (b[2] - b[0]) * (b[3] - b[1])
-    union = area_a + area_b - inter
-    return inter / union if union > 0 else 0.0
 
 
 def _figurines(text: str) -> Counter[str]:
@@ -280,7 +269,7 @@ def score_lines(
     for partition, line in _labelled(labelled):
         best, best_iou = None, 0.0
         for box, text in strips:
-            iou = _iou(line.box, box)
+            iou = rect_iou(line.box, box)
             if iou > best_iou:
                 best, best_iou = text, iou
         hypothesis = best if best is not None and best_iou >= min_iou else None

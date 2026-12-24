@@ -30,7 +30,14 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..types import BBox, OcrChar, OcrLine, OcrResult, OcrWord, RegionKind
-from .base import EngineCapabilities, EngineLevel, OcrEngineBase, OcrError, normalise_gray
+from .base import (
+    EngineCapabilities,
+    EngineLevel,
+    OcrEngineBase,
+    OcrError,
+    interpolated_words,
+    normalise_gray,
+)
 from .contracts import SchemaError, check_version
 
 __all__ = ["SuryaEngine", "SuryaConfig"]
@@ -237,7 +244,7 @@ class SuryaEngine(OcrEngineBase):
             score = float(confidence) if confidence is not None else 0.5
             box = BBox.from_edges(float(bbox[0]), float(bbox[1]),
                                   float(bbox[2]), float(bbox[3]))
-            words = _words_from_chars(get("chars"), box, score, index) or _split_line(
+            words = _words_from_chars(get("chars"), box, score, index) or interpolated_words(
                 str(text), box, score, index)
             lines.append(OcrLine(
                 words=words, box=box, baseline=None,
@@ -280,43 +287,4 @@ def _words_from_chars(chars: Any, line_box: BBox, line_confidence: float,
             confidence=float(confidence) if confidence is not None else line_confidence,
             inherited_confidence=confidence is None))
     flush()
-    return tuple(words)
-
-
-def _split_line(text: str, box: BBox, confidence: float,
-                line_index: int) -> tuple[OcrWord, ...]:
-    """Distribute a line box over its words in proportion to their length.
-
-    Surya recognises whole lines and reports no word geometry, so the word and
-    character boxes below are interpolated.  They are marked
-    ``inherited_confidence=True`` so that a consumer needing true glyph
-    geometry — the notation corrector, when it wants to point at one character —
-    can tell that this engine cannot provide it.
-    """
-    total = len(text)
-    if total == 0:
-        return ()
-    words: list[OcrWord] = []
-    cursor = 0
-    for word_index, token in enumerate(text.split()):
-        start = text.find(token, cursor)
-        if start < 0:
-            start = cursor
-        cursor = start + len(token)
-        x0 = box.x0 + box.w * (start / total)
-        x1 = box.x0 + box.w * (cursor / total)
-        word_box = BBox.from_edges(x0, box.y0, x1, box.y1)
-        share = word_box.w / len(token) if token else 0.0
-        chars = tuple(
-            OcrChar(text=ch,
-                    box=BBox(word_box.x0 + share * i, word_box.y0,
-                             share, word_box.h),
-                    confidence=confidence, inherited_confidence=True)
-            for i, ch in enumerate(token)
-        )
-        words.append(OcrWord(
-            text=token, box=word_box, confidence=confidence, chars=chars,
-            block_index=0, paragraph_index=0, line_index=line_index,
-            word_index=word_index,
-        ))
     return tuple(words)

@@ -94,7 +94,7 @@ def _sets(root: Path, tile: int) -> tuple[tuple[str, ...], tuple[dict[str, Any],
 
 @lru_cache(maxsize=4)
 def _themes(root: Path, width: int, height: int) -> tuple[Any, ...]:
-    generator = _module(root)
+    _module(root)  # puts the generator's ``src`` package within reach
     with _cwd(root):
         from src.render_config import list_board_theme_paths, open_board_theme
 

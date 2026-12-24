@@ -23,16 +23,15 @@ the output is fine. See ``docs/quality/F7_REPORT.md`` for the result on this mac
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Literal, Mapping, Sequence
+from typing import Sequence
 
-from .board_svg import Arrow, CircleMark, DiagramStyle, FrameStyle, Mark, SquareHighlight
+from .board_svg import Arrow, CircleMark, Mark, SquareHighlight
 from .figurine import language_letter, parse_san
 
 __all__ = [
@@ -935,7 +934,7 @@ end
 
 
 def retag_figurine_text(pdf_path: str | Path) -> dict[str, str]:
-    """Give the inline chess font a ToUnicode that says what the reader sees.
+    r"""Give the inline chess font a ToUnicode that says what the reader sees.
 
     A legacy chess family is a *symbol* font: chessfss sets the knight from the slot the
     text encoding calls `dagger`, the bishop from `ellipsis` and the queen from `florin`,

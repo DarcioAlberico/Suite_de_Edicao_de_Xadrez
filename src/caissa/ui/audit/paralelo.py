@@ -36,7 +36,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from caissa.ui.audit.percurso import TRONCO, Acao, _esperar, _paginas, _preparar
+from caissa.ui.audit.percurso import (
+    TRONCO,
+    Acao,
+    _esperar,
+    _paginas,
+    _preparar,
+    linhas_da_medicao,
+)
 
 ESPERA_ANTES_DE_EDITAR_S = 1.0
 """Quanto a importação corre antes da edição: o «1 s depois» do roadmap."""
@@ -364,24 +371,7 @@ def tabela_do_paralelo(relatorio: dict[str, Any]) -> str:
         "",
         "  preparacao (nao conta):",
     ]
-    for a in relatorio["preparacao"]:
-        marca = "ok" if a["ok"] else "!!"
-        linhas.append(
-            f"    {marca} {a['nome']:<52} [{a['comando']:<18}] "
-            f"{a['espera_ms']:8.0f} ms  {a['resultado']}"
-        )
-    linhas.append("  acoes (com a importacao em curso):")
-    for a in relatorio["acoes"]:
-        marca = "ok" if a["ok"] and a["comando"] else "!!"
-        linhas.append(
-            f"    {marca} {a['numero']}. {a['nome']:<49} [{a['comando']:<18}] "
-            f"{a['espera_ms']:8.0f} ms  {a['resultado']}"
-        )
-    d = relatorio["detalhes"]
-    if d:
-        linhas.append("")
-        linhas.append("  " + ", ".join(f"{k}={v}" for k, v in d.items()))
-    linhas.extend(f"  nota: {nota}" for nota in relatorio["notas"])
+    linhas += linhas_da_medicao(relatorio, "  acoes (com a importacao em curso):")
     linhas.append(f"\n  Veredito: {relatorio['veredito']}")
     return "\n".join(linhas)
 

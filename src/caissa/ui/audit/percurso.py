@@ -1045,22 +1045,16 @@ def _relatorio_da_casa(
     }
 
 
-def tabela_da_casa(relatorio: dict[str, Any]) -> str:
-    amostra = relatorio["amostra"]
-    linhas = [
-        relatorio["portao"],
-        f"Livro: {Path(amostra['pdf']).name}, pagina {amostra['pagina']}"
-        + (f"  [sabotagem: {relatorio['sabotagem']}]" if relatorio["sabotagem"] else ""),
-        "",
-        "  preparacao (nao conta):",
-    ]
+def linhas_da_medicao(relatorio: dict[str, Any], titulo_das_acoes: str) -> list[str]:
+    """A preparacao, as acoes, os detalhes e as notas: o corpo das tabelas de percurso."""
+    linhas: list[str] = []
     for a in relatorio["preparacao"]:
         marca = "ok" if a["ok"] else "!!"
         linhas.append(
             f"    {marca} {a['nome']:<52} [{a['comando']:<18}] "
             f"{a['espera_ms']:8.0f} ms  {a['resultado']}"
         )
-    linhas.append("  acoes:")
+    linhas.append(titulo_das_acoes)
     for a in relatorio["acoes"]:
         marca = "ok" if a["ok"] and a["comando"] else "!!"
         linhas.append(
@@ -1072,6 +1066,19 @@ def tabela_da_casa(relatorio: dict[str, Any]) -> str:
         linhas.append("")
         linhas.append("  " + ", ".join(f"{k}={v}" for k, v in d.items()))
     linhas.extend(f"  nota: {nota}" for nota in relatorio["notas"])
+    return linhas
+
+
+def tabela_da_casa(relatorio: dict[str, Any]) -> str:
+    amostra = relatorio["amostra"]
+    linhas = [
+        relatorio["portao"],
+        f"Livro: {Path(amostra['pdf']).name}, pagina {amostra['pagina']}"
+        + (f"  [sabotagem: {relatorio['sabotagem']}]" if relatorio["sabotagem"] else ""),
+        "",
+        "  preparacao (nao conta):",
+    ]
+    linhas += linhas_da_medicao(relatorio, "  acoes:")
     linhas.append(
         f"\n  Veredito: {relatorio['veredito']} "
         f"({len(relatorio['acoes'])} acoes, teto {TETO_DE_ACOES_DA_CASA})"

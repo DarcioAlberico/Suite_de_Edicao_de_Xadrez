@@ -36,9 +36,16 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..types import BBox, OcrLine, OcrResult, RegionKind
-from .base import EngineCapabilities, EngineLevel, OcrEngineBase, OcrError, normalise_gray
+from .base import (
+    EngineCapabilities,
+    EngineLevel,
+    OcrEngineBase,
+    OcrError,
+    interpolated_words,
+    normalise_gray,
+)
 from .contracts import SchemaError, check_version
-from .paddle import INSTALL_HINT_PT, LANG_MAP, _split_line
+from .paddle import INSTALL_HINT_PT, LANG_MAP
 
 __all__ = ["LayoutBlock", "PaddleStructureConfig", "PaddleStructureEngine", "LABEL_TO_KIND"]
 
@@ -269,7 +276,7 @@ class PaddleStructureEngine(OcrEngineBase):
             kind = owner.kind if owner is not None and owner.kind is not RegionKind.UNKNOWN \
                 else region_kind
             lines.append(OcrLine(
-                words=_split_line(str(text), box, score, index), box=box, baseline=None,
+                words=interpolated_words(str(text), box, score, index), box=box, baseline=None,
                 block_index=owner.order if owner is not None else len(blocks),
                 paragraph_index=0, line_index=index, kind=kind, font_size=box.h))
         lines.sort(key=lambda ln: (ln.block_index, ln.box.y0, ln.box.x0))
