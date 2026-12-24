@@ -85,7 +85,8 @@ captura sem fontes não mostra a janela, e um *teste de layout* sem fontes afirm
 que não existem em nenhuma máquina real."""
 
 
-def _preparar(caminho_do_tronco: Path) -> None:
+def _preparar(caminho_do_tronco: Path = TRONCO) -> None:
+    """Offscreen, fontes e o tronco no `sys.path`: as condicoes de a medicao nao mentir."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     if Path(PASTA_DE_FONTES).is_dir():
         os.environ.setdefault("QT_QPA_FONTDIR", PASTA_DE_FONTES)
@@ -124,10 +125,9 @@ def impor_a_fonte_do_produto(aplicacao: object) -> dict[str, str]:
     o `docstring` deste módulo já falava do tofu, e ele consertou o tofu **sem conferir a
     família**. Agora a captura afirma a família que usou.
     """
-    from PyQt6.QtGui import QFont, QFontDatabase, QFontInfo
-
     from chess_diagram_ocr.qt import tema
     from chess_diagram_ocr.ui import tipografia
+    from PyQt6.QtGui import QFont, QFontDatabase, QFontInfo
 
     familia = tema.FAMILIA_DE_RESERVA[0]
     disponiveis = set(QFontDatabase.families())

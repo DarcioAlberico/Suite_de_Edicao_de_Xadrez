@@ -1283,7 +1283,8 @@ class LabelWindow:
             self.project.root / "corrections.json", json.dumps(rows, ensure_ascii=False, indent=1)
         )
         write_text_atomically(
-            self.project.root / "calibration_pairs.json", json.dumps(pairs, ensure_ascii=False, indent=1)
+            self.project.root / "calibration_pairs.json",
+            json.dumps(pairs, ensure_ascii=False, indent=1),
         )
         messagebox.showinfo(
             "Correções",

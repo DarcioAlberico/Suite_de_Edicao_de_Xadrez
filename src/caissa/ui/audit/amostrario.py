@@ -19,23 +19,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from caissa.ui.audit.capture import _preparar
+
 TRONCO = Path(r"C:\Python-Chess2\ChessVisionOFF_Puro")
-PASTA_DE_FONTES = r"C:\Windows\Fonts"
-
-
-def _preparar(caminho_do_tronco: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    if Path(PASTA_DE_FONTES).is_dir():
-        os.environ.setdefault("QT_QPA_FONTDIR", PASTA_DE_FONTES)
-    fonte = str(caminho_do_tronco / "src")
-    if fonte not in sys.path:
-        sys.path.insert(0, fonte)
 
 
 def montar(pai: object) -> object:
@@ -277,10 +268,9 @@ def prancha_de_estados(pai: object, papeis: "Sequence[str]") -> tuple[object, li
     Devolve o quadro e a lista `(botão, estado)`, porque quem grava precisa **pôr** cada estado
     e o `com foco` só pode ser posto um de cada vez -- o Qt tem um foco só.
     """
+    from chess_diagram_ocr.qt import tema
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QGridLayout, QLabel, QLineEdit, QWidget
-
-    from chess_diagram_ocr.qt import tema
 
     botao_de = _classe_do_botao()
     quadro = QWidget(pai)  # type: ignore[arg-type]

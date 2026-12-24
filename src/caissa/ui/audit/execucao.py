@@ -92,13 +92,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from caissa.ui.audit.capture import _preparar
+
 UTC = timezone(timedelta(0))
 """`datetime.UTC` só existe no 3.11 e o venv do tronco -- onde o PyQt6 mora -- é 3.10. Escrito
 como `timezone(timedelta(0))` pela mesma razão de `audit/teclado.py`: o `ruff --fix` desta suíte
 tem alvo py311 e reescreveria o alias para o `datetime.UTC` que morre no 3.10."""
 
 TRONCO = Path(r"C:\Python-Chess2\ChessVisionOFF_Puro")
-PASTA_DE_FONTES = r"C:\Windows\Fonts"
 
 _PASTAS_DA_BIBLIOTECA = tuple(
     str(Path(caminho).resolve()).lower()
@@ -418,15 +419,6 @@ def observar(
 
 
 # --------------------------------------------------------------------- a janela (Qt aqui)
-
-
-def _preparar(caminho_do_tronco: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    if Path(PASTA_DE_FONTES).is_dir():
-        os.environ.setdefault("QT_QPA_FONTDIR", PASTA_DE_FONTES)
-    fonte = str(caminho_do_tronco / "src")
-    if fonte not in sys.path:
-        sys.path.insert(0, fonte)
 
 
 def auditar(

@@ -169,9 +169,8 @@ class BookProfile:
 
     def save(self, path: Path | str) -> Path:
         self.updated_at = datetime.now(UTC).isoformat(timespec="seconds")
-        file = write_text_atomically(
+        return write_text_atomically(
             path, json.dumps(self.as_dict(), ensure_ascii=False, indent=1) + "\n")
-        return file
 
     @classmethod
     def for_pdf(cls, pdf_path: Path | str, *, root: Path | str | None = None) -> BookProfile | None:

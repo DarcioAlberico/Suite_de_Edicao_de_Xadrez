@@ -58,6 +58,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from caissa.ui.audit.capture import _preparar
+
 UTC = timezone(timedelta(0))
 """`datetime.UTC` só existe no 3.11 e o venv do tronco é 3.10. Ver `capture.UTC`."""
 
@@ -175,16 +177,6 @@ class Medicao:
 # ------------------------------------------------------------------ daqui para baixo, o Qt
 
 
-def _preparar(caminho_do_tronco: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pasta_de_fontes = Path(r"C:\Windows\Fonts")
-    if pasta_de_fontes.is_dir():
-        os.environ.setdefault("QT_QPA_FONTDIR", str(pasta_de_fontes))
-    fonte = str(caminho_do_tronco / "src")
-    if fonte not in sys.path:
-        sys.path.insert(0, fonte)
-
-
 def _receptores(objeto: Any, sinal: Any) -> int:
     """Quantos receptores vivos aquele sinal tem. `-1` quando o Qt não sabe dizer.
 
@@ -291,7 +283,11 @@ def medir_uma_passada(
     from PyQt6.QtWidgets import QApplication
 
     from caissa.ui.audit import teclado
-    from caissa.ui.audit.capture import aguardar_a_folha, estado_de_medicao, impor_a_fonte_do_produto
+    from caissa.ui.audit.capture import (
+        aguardar_a_folha,
+        estado_de_medicao,
+        impor_a_fonte_do_produto,
+    )
 
     aplicacao = QApplication.instance() or QApplication(sys.argv[:1])
     impor_a_fonte_do_produto(aplicacao)
