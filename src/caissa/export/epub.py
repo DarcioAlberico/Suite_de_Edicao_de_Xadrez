@@ -68,6 +68,7 @@ from caissa.export.html import (
     escape,
     escape_attr,
     fill_note_slots,
+    fill_toc,
     ir_json,
     legal_xml,
     nested_list,
@@ -327,11 +328,16 @@ class EpubExporter(Exporter):
         identifier = document.metadata.identifier or f"urn:uuid:{uuid4()}"
         modified = document.metadata.modified or datetime.now(UTC)
 
+        toc = builder.toc_html(
+            hrefs={anchor: f"{text_files[anchor]}#{anchor}" for _, anchor, _ in builder.headings}
+        )
         sections = [
             _Section(
                 name=section.name,
                 title=section.title,
-                body=resolve_links(section.body, section.name, text_files, context),
+                body=fill_toc(
+                    resolve_links(section.body, section.name, text_files, context), toc
+                ),
                 anchors=section.anchors,
                 headings=section.headings,
             )

@@ -22,6 +22,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from caissa.core.model import (
+    Anchor,
     Block,
     CodeBlock,
     Document,
@@ -39,6 +40,7 @@ from caissa.core.model import (
     ResourceKind,
     RunProps,
     StyleSheet,
+    TableOfContents,
     Text,
     document_from_payload,
 )
@@ -303,6 +305,62 @@ def test_markup_quoted_as_text_is_not_taken_for_a_link(tmp_path: Path, kind: str
     assert _texts(pages, "code") == [sample]
 
 
+@pytest.mark.parametrize("kind", FORMATS)
+def test_an_anchor_name_the_markup_cannot_hold_is_still_reached(
+    tmp_path: Path, kind: str
+) -> None:
+    """``três`` and ``trës`` both become ``tr-s``: each link must reach its own target."""
+    names = ("três", "trës", "tr-s", "tr-s-1", "abertura 1", "#abertura 2")
+
+    def go(name: str) -> Link:
+        return Link(target=name, kind=LinkKind.INTERNAL, content=(Text(content=name),))
+
+    document = Document(
+        body=(
+            _heading("Um", anchor="três"),
+            _paragraph(*(go(name) for name in names), NoteRef(ref="nota 1")),
+            _heading("Dois", anchor="trës"),
+            _paragraph(*(Anchor(name=name.removeprefix("#")) for name in names[2:])),
+            _paragraph(*(go(name) for name in names), go("note-nota 1")),
+            _note("nota 1"),
+        )
+    )
+    pages = _audit(_export(document, tmp_path, kind))
+    reached: dict[str, set[str]] = {}
+    for page, root in pages.items():
+        for link in root.iter("a"):
+            if link.get("data-target"):
+                file, _, fragment = (link.get("href") or "").partition("#")
+                target = pages[posixpath.join(posixpath.dirname(page), file) if file else page]
+                element = next(e for e in target.iter() if e.get("id") == fragment)
+                name = element.get("data-anchor") or element.get("data-name")
+                name = name or f"note-{element.get('data-ref')}"
+                reached.setdefault(str(link.get("data-target")).removeprefix("#"), set()).add(name)
+    wanted = [name.removeprefix("#") for name in names] + ["note-nota 1"]
+    assert reached == {name: {name} for name in wanted}
+    ids = [e.get("id") or "" for root in pages.values() for e in root.iter()]
+    assert not [item for item in ids if " " in item], "um id não admite espaço"
+
+
+@pytest.mark.parametrize("kind", FORMATS)
+def test_a_repeated_anchor_name_leads_to_the_first(tmp_path: Path, kind: str) -> None:
+    link = Link(target="x", kind=LinkKind.INTERNAL, content=(Text(content="v"),))
+    document = Document(
+        body=(
+            _paragraph(Anchor(name="x-1"), link),
+            _heading("Um", anchor="x"),
+            _heading("Dois", anchor="x"),
+            _heading("Três", anchor="x"),
+        )
+    )
+    pages = _audit(_export(document, tmp_path, kind))
+    (href,) = (e.get("href") for root in pages.values() for e in root.iter("a")
+               if e.get("data-target") == "x")
+    fragment = str(href).partition("#")[2]
+    (target,) = (e for root in pages.values() for e in root.iter() if e.get("id") == fragment)
+    assert "".join(target.itertext()) == "Um"
+
+
 # --------------------------------------------------------------------------- #
 # Sumário
 # --------------------------------------------------------------------------- #
@@ -343,6 +401,31 @@ def test_the_contents_nest_whatever_levels_the_book_jumps(
     lists = [child for child in toc if child.tag == "ol"]
     assert len(lists) == 1, "o EPUB aceita uma lista só no <nav>"
     assert _outline(lists[0]) == expected
+
+
+@pytest.mark.parametrize("kind", FORMATS)
+def test_a_contents_block_lists_the_book_under_its_title(tmp_path: Path, kind: str) -> None:
+    block = TableOfContents(title=(Text(content="Conteúdo"),))
+    document = Document(
+        body=(block, _heading("Um"), _heading("Dentro", level=2), block, _heading("Dois"))
+    )
+    pages = _audit(_export(document, tmp_path, kind))
+    blocks = [nav for root in pages.values() for nav in root.iter("nav")
+              if nav.get("data-ir") == "table_of_contents"]
+    assert len(blocks) == 2
+    for nav in blocks:
+        assert [child.tag for child in nav] == ["h2", "ol"]
+        assert _outline(nav[1]) == [["Um", [["Dentro"]]], ["Dois"]]
+        assert all(link.get("href") for link in nav.iter("a"))
+
+
+@pytest.mark.parametrize("kind", FORMATS)
+def test_the_levels_of_an_index_entry_are_told_apart_by_a_dash(tmp_path: Path, kind: str) -> None:
+    entry = IndexEntry(terms=("Defesa", "Índia & Grünfeld"))
+    pages = _audit(_export(Document(body=(_paragraph("a", entry),)), tmp_path, kind))
+    items = [item for root in pages.values() for item in root.iter("li")
+             if (item.get("class") or "").startswith("index-level")]
+    assert [item.text for item in items] == ["Defesa — Índia & Grünfeld "]
 
 
 # --------------------------------------------------------------------------- #
@@ -498,6 +581,23 @@ def test_a_site_page_that_cannot_be_written_leaves_the_index_alone(tmp_path: Pat
     with pytest.raises(OSError):  # noqa: PT011 -- o tipo exato muda de plataforma
         _export(Document(body=(_heading("A"), _heading("B"))), tmp_path, "site")
     assert index.read_bytes() == kept
+
+
+def test_pages_a_shorter_site_no_longer_uses_are_named_and_kept(tmp_path: Path) -> None:
+    """Nothing on disk proves who wrote ``cap002.html``: it may be the user's own."""
+    long = Document(body=(_heading("A"), _heading("B"), _heading("C")))
+    target = tmp_path / "index.html"
+    options = HtmlOptions(mode="site")
+    first = HtmlExporter().export(long, target, options)
+    kept = (tmp_path / "cap002.html").read_bytes()
+    second = HtmlExporter().export(Document(body=long.body[:2]), target, options)
+
+    assert not [note for note in first.notes if "cap" in note]
+    (note,) = (note for note in second.notes if "cap" in note)
+    assert "cap002.html" in note
+    assert "cap001.html" not in note
+    assert (tmp_path / "cap002.html").read_bytes() == kept
+    assert tmp_path / "cap002.html" not in second.artifacts
 
 
 def test_the_notes_come_back_where_the_author_wrote_them(tmp_path: Path) -> None:

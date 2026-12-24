@@ -2007,6 +2007,8 @@ class XhtmlBuilder:
         self._note_marks = _note_marks(context.document)
         self._called_notes: set[str] = set()
         self._anchor_counter = 0
+        self._ids: dict[str, str] = {}
+        self._anchored: set[str] = set()
         self._in_link = False
         self._used_anchors: set[str] = set()
 
@@ -2022,13 +2024,41 @@ class XhtmlBuilder:
         Returns:
             A unique id.
         """
-        base = preferred or f"n-{node.id}"
-        candidate = re.sub(r"[^A-Za-z0-9_.:-]", "-", base)
-        if not candidate or not candidate[0].isalpha():
-            candidate = f"a-{candidate}"
-        if candidate in self._used_anchors:
+        name = preferred or f"n-{node.id}"
+        if name in self._anchored:
+            return self._new_id(name)
+        self._anchored.add(name)
+        return self._id_of(name)
+
+    def _id_of(self, name: str) -> str:
+        """Tell which id an anchor name is written as.
+
+        Args:
+            name: The name, as a link or its target spells it.
+
+        Returns:
+            The same id to both, whichever of the two is rendered first.
+        """
+        if name not in self._ids:
+            self._ids[name] = self._new_id(name)
+        return self._ids[name]
+
+    def _new_id(self, name: str) -> str:
+        """Turn a name into an id no element has: two names may differ only in an accent.
+
+        Args:
+            name: The name.
+
+        Returns:
+            A unique id.
+        """
+        base = re.sub(r"[^A-Za-z0-9_.:-]", "-", name)
+        if not base or not base[0].isalpha():
+            base = f"a-{base}"
+        candidate = base
+        while candidate in self._used_anchors:
             self._anchor_counter += 1
-            candidate = f"{candidate}-{self._anchor_counter}"
+            candidate = f"{base}-{self._anchor_counter}"
         self._used_anchors.add(candidate)
         return candidate
 
@@ -3052,6 +3082,8 @@ class XhtmlBuilder:
             href = f"mailto:{href}" if "@" in href else href.lstrip("#") or "#"
             if not href.startswith("mailto:"):
                 href = f"#{href}"
+        if href.startswith("#") and href != "#":
+            href = f"#{self._id_of(href[1:])}"
         if self._in_link:
             # XHTML forbids an anchor inside an anchor. The inner one keeps its
             # identity and its target as data, and stops being a link.
@@ -3156,7 +3188,7 @@ class XhtmlBuilder:
         marker = node.marker or self._note_marks[node.ref]
         # The way back from the note leads to its first call; a second element
         # with the same id would make the page invalid.
-        anchor = None if node.ref in self._called_notes else f"ref-{node.ref}"
+        anchor = None if node.ref in self._called_notes else self._id_of(f"ref-{node.ref}")
         self._called_notes.add(node.ref)
         if self._in_link:
             inner = self._attrs(
@@ -3173,7 +3205,7 @@ class XhtmlBuilder:
         attrs = self._attrs(
             {
                 "class": " ".join(part for part in ("noteref", klass) if part),
-                "href": f"#note-{node.ref}",
+                "href": f"#{self._id_of(f'note-{node.ref}')}",
                 "id": anchor,
                 "data-ir": "note_ref",
                 "data-ir-id": str(node.id),
@@ -3393,7 +3425,7 @@ class XhtmlBuilder:
             kind = "footnote" if isinstance(note, Footnote) else "endnote"
             attrs = self._attrs(
                 {
-                    "id": f"note-{note.ref}",
+                    "id": self._id_of(f"note-{note.ref}"),
                     "class": " ".join(
                         part
                         for part in ("footnote", self._paragraph_class(note.props, note))
@@ -3406,7 +3438,7 @@ class XhtmlBuilder:
                 }
             )
             back = (
-                f' <a class="backref" href="#ref-{escape_attr(note.ref)}">&#8617;</a>'
+                f' <a class="backref" href="#{self._id_of(f"ref-{note.ref}")}">&#8617;</a>'
                 if note.ref in self._called_notes
                 else ""
             )
@@ -3460,8 +3492,9 @@ class XhtmlBuilder:
                 for index, anchor in enumerate(anchors)
             )
             depth = len(terms) - 1
+            label = " &#8212; ".join(map(escape, terms))
             lines.append(
-                f'<li class="index-level-{depth}">{escape(" &#8212; ".join(terms))} {links}</li>'
+                f'<li class="index-level-{depth}">{label} {links}</li>'
             )
         return (
             '<section class="index"><h2>&#205;ndice remissivo</h2><ul>'
@@ -3859,7 +3892,7 @@ class HtmlExporter(Exporter):
         Returns:
             The result.
         """
-        body = _fill_toc(body, builder.toc_html())
+        body = fill_toc(body, builder.toc_html())
         # Render every fragment before the stylesheet is read: the notes and the
         # index register classes of their own, and a class registered after the
         # <style> element is written is a run whose formatting silently vanished.
@@ -3936,7 +3969,7 @@ class HtmlExporter(Exporter):
             content = [
                 _book_head(document) if index == 0 else "",
                 f'<nav class="toc">{toc}</nav>' if index == 0 else "",
-                f"<main>\n{_fill_toc(chunk, toc)}\n</main>",
+                f"<main>\n{fill_toc(chunk, toc)}\n</main>",
                 _site_nav(names, index),
                 notes if index == len(sections) - 1 else "",
                 index_html if index == len(sections) - 1 else "",
@@ -3965,6 +3998,17 @@ class HtmlExporter(Exporter):
         for path, text in reversed(pages):
             write_text_atomically(path, text)
         context.count("pages", len(sections))
+        left = sorted(
+            path.name
+            for path in root.glob("cap*.html")
+            if re.fullmatch(r"cap\d{3,}\.html", path.name) and path.name not in names
+        )
+        if left:
+            context.note(
+                "Paginas que este site nao usa e que continuam na pasta: "
+                + ", ".join(left)
+                + ". Parecem de uma exportacao anterior; como nada prova isso, nao foram apagadas."
+            )
         return context.finish(destination, [css_path, *(path for path, _text in pages[1:])])
 
 
@@ -4126,19 +4170,21 @@ def _site_nav(names: Sequence[str], index: int) -> str:
     return f'<nav class="pager">{" &#183; ".join(links)}</nav>'
 
 
-def _fill_toc(body: str, toc: str) -> str:
-    """Replace the table-of-contents placeholder with the generated list.
+def fill_toc(body: str, toc: str) -> str:
+    """Put the generated list in every table-of-contents placeholder, under its title.
 
     Args:
         body: The rendered blocks.
         toc: The generated list.
 
     Returns:
-        The markup with the placeholder filled.
+        The markup with the placeholders filled.
     """
     if 'data-toc-placeholder="1"' not in body or not toc:
         return body
-    return body.replace('data-toc-placeholder="1">', 'data-toc-placeholder="1">' + toc, 1)
+    return re.sub(
+        r'(data-toc-placeholder="1">.*?)(?=</nav>)', lambda match: match[1] + toc, body, flags=re.S
+    )
 
 
 def _head(
