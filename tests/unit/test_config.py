@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -371,3 +372,16 @@ def test_direct_construction_still_validates():
             runtime=RuntimeConfig(vram_budget_gb=2.0),
             llm=LlmConfig(enabled=True, vram_gb=6.0),
         )
+
+
+def test_every_variable_the_code_reads_leaves_the_configuration_standing():
+    """``CAISSA_TESSERACT`` and nineteen others are read by their owners and are not settings;
+    setting any of them used to make ``load_config`` refuse to load."""
+    root = Path(__file__).parents[2]
+    names: set[str] = set()
+    for folder in ("src", "packaging", "scripts"):
+        for file in (root / folder).rglob("*.py"):
+            names.update(re.findall(r"[\"'](CAISSA_[A-Z0-9_]+)[\"']", file.read_text("utf-8")))
+    owned = {name for name in names if "__" not in name}
+    assert "CAISSA_TESSERACT" in owned
+    environment_layer(dict.fromkeys(owned, "1"))
