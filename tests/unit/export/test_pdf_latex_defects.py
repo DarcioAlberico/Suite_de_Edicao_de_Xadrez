@@ -18,18 +18,26 @@ from pathlib import Path
 import pytest
 
 from caissa.core.model import (
+    CaptionPosition,
     Diagram,
+    DiagramStyle,
     Document,
     DocumentMetadata,
     Endnote,
     Footnote,
+    GameHeaders,
+    GameRenderOptions,
     GameScore,
+    Heading,
+    LineBreak,
     ListBlock,
     ListItem,
     ListKind,
     MoveNode,
+    NagSymbol,
     NoteRef,
     Paragraph,
+    Strong,
     Table,
     TableCell,
     TableRow,
@@ -38,11 +46,18 @@ from caissa.core.model import (
 from caissa.export.base import ExportError, ExportResult
 from caissa.export.latex import LatexExporter, LatexOptions
 from caissa.export.pdf import PdfExporter, PdfOptions
-from caissa.export.text import game_from_pgn
+from caissa.export.text import NAG_SYMBOLS, game_from_pgn
 
 pymupdf = pytest.importorskip("pymupdf")
 
 KINGS = "8/8/8/8/8/8/8/K6k w - - 0 1"
+
+
+def needs_pdflatex(test: Callable[[Path], None]) -> Callable[[Path], None]:
+    """Skip where there is no engine; give it five minutes where there is one."""
+    missing = shutil.which("pdflatex") is None
+    skip = pytest.mark.skipif(missing, reason="Nenhum pdflatex nesta maquina.")
+    return skip(pytest.mark.timeout(300)(test))
 
 
 def _paragraph(*content: object) -> Paragraph:
@@ -105,6 +120,7 @@ def test_a_game_keeps_its_variations_comments_and_nags(tmp_path: Path) -> None:
         "\\mainline{1... e5 2. Nf3 $1}",
         "(\\variation{2. f4 exf4})",
         "\\mainline{2... Nc6 $14}",
+        "*",
     ]
     assert not {"game_score", "game_score.variation"} & _warned(result)
 
@@ -175,8 +191,7 @@ def test_move_data_latex_does_not_print_is_reported(tmp_path: Path) -> None:
     assert {"move_node.clock", "move_node.arrows"} <= _warned(result)
 
 
-@pytest.mark.skipif(shutil.which("pdflatex") is None, reason="Nenhum pdflatex nesta maquina.")
-@pytest.mark.timeout(300)
+@needs_pdflatex
 def test_an_annotated_game_compiles(tmp_path: Path) -> None:
     """``xskak`` replays the moves: a wrong number or colour is a fatal error."""
     game = game_from_pgn(
@@ -185,21 +200,107 @@ def test_an_annotated_game_compiles(tmp_path: Path) -> None:
         "12... Nc6 {quiet} 13. Bc4 Nf6 14. O-O $146 *"
     )
     _, result = _latex(tmp_path, game)
+    printed = _compiled(result.path)
+    assert [word for word in ("risky", "quiet", "$141") if word not in printed] == []
+
+
+def _compiled(source: Path) -> str:
+    """Compile a ``.tex`` and return the text of the PDF; any TeX error fails the test."""
     engine = shutil.which("pdflatex") or ""
     flags = ["-interaction=nonstopmode", "-halt-on-error"]
     if "miktex" in engine.lower():
         flags.append("--disable-installer")  # a test never downloads a package
     run = subprocess.run(  # noqa: S603 - the engine found on this machine
-        [engine, *flags, result.path.name],
-        cwd=tmp_path,
+        [engine, *flags, source.name],
+        cwd=source.parent,
         capture_output=True,
         timeout=280,
         check=False,
     )
     assert run.returncode == 0, run.stdout.decode("utf-8", "replace")[-3000:]
-    with pymupdf.open(str(tmp_path / "livro.pdf")) as handle:
-        printed = "".join(page.get_text() for page in handle)
-    assert [word for word in ("risky", "quiet", "$141") if word not in printed] == []
+    with pymupdf.open(str(source.with_suffix(".pdf"))) as handle:
+        return "".join(page.get_text() for page in handle)
+
+
+def test_a_game_says_who_played_and_how_it_ended(tmp_path: Path) -> None:
+    """The moves came out with no players, no event and no result."""
+    game = game_from_pgn(
+        '[Event "Copa & Liga"]\n[Date "1999.??.??"]\n[White "Ana"]\n[Black "Bia"]\n'
+        '[Result "1-0"]\n\n1. e4 e5 1-0'
+    )
+    body, _ = _latex(tmp_path, game)
+    assert "\\gameheading{Ana -- Bia\\\\ Copa \\& Liga, 1999.??.??}\n\\newchessgame" in body
+    assert "\\mainline{1. e4 e5}\n1-0" in body
+
+
+def test_the_render_options_silence_the_header_and_the_result(tmp_path: Path) -> None:
+    """``show_headers`` and ``show_result`` are the author's say in it."""
+    game = GameScore(
+        headers=GameHeaders(white="Ana", black="Bia", result="1-0"),
+        render=GameRenderOptions(show_headers=False, show_result=False),
+        children=(MoveNode(san="e4", ply=1),),
+    )
+    body, _ = _latex(tmp_path, game)
+    assert "Ana" not in body
+    assert "1-0" not in body
+
+
+def test_a_sign_inputenc_refuses_becomes_a_macro(tmp_path: Path) -> None:
+    """A raw ``U+2A72`` stops pdflatex, in a paragraph, a title and a caption alike."""
+    sign = NagSymbol(nag=14)
+    body, _ = _latex(
+        tmp_path,
+        Heading(level=1, content=(Text(content="T"), sign)),
+        _paragraph(sign, NagSymbol(nag=13)),
+        Diagram(fen=KINGS, caption=(Text(content="50% "), sign)),
+    )
+    assert "\\chapter[T\\texorpdfstring{\\wbetter{}}{}]{T\\wbetter{}}" in body
+    assert "\n\\wbetter{}\\unclear{}\n" in body
+    assert "50\\% \\wbetter{}" in body
+
+
+def test_a_note_and_its_call_print_the_same_number(tmp_path: Path) -> None:
+    """The call printed ``fn-0002`` while LaTeX numbered the note on its own."""
+    body, _ = _latex(
+        tmp_path,
+        _paragraph("a", NoteRef(ref="fn-0002"), " b", NoteRef(ref="en-0001"), NoteRef(ref="z")),
+        Endnote(ref="z", content=(_paragraph("ZE"),)),
+        Endnote(ref="en-0001", content=(_paragraph("EN"),)),
+        Footnote(ref="fn-0002", content=(_paragraph("FN"),)),
+    )
+    assert "a\\textsuperscript{1} b\\textsuperscript{2}\\textsuperscript{3}" in body
+    assert "{\\renewcommand{\\thefootnote}{1}\\footnotetext{FN}}" in body
+    assert "\\item[{2}] EN\n  \\item[{3}] ZE" in body
+
+
+def test_a_line_break_does_not_end_the_table_row(tmp_path: Path) -> None:
+    """``\\\\`` in a cell closed the row and pushed the next cell to a new one."""
+    cell = TableCell(content=(_paragraph("a", LineBreak(), "b"),))
+    body, _ = _latex(tmp_path, Table(rows=(TableRow(cells=(cell, _cell("c"))),)))
+    assert (
+        "\\parbox[t]{\\dimexpr\\linewidth*1/2-2\\tabcolsep\\relax}"
+        "{\\raggedright a\\\\\nb\\strut} & c"
+    ) in body
+
+
+@needs_pdflatex
+def test_notes_signs_headers_and_broken_cells_compile(tmp_path: Path) -> None:
+    """The constructs above only count if the engine takes them."""
+    signs = tuple(NagSymbol(nag=nag) for nag in NAG_SYMBOLS)
+    broken = Strong(content=(Text(content="alto"), LineBreak(), Text(content="baixo")))
+    game = game_from_pgn('[White "Ana"]\n[Black "Bia"]\n[Event "[Copa]"]\n\n1. e4 *')
+    _, result = _latex(
+        tmp_path,
+        Heading(level=1, content=(Text(content="Titulo"), *signs)),
+        _paragraph(*signs, NoteRef(ref="fn-1"), NoteRef(ref="en-1")),
+        Footnote(ref="fn-1", marker="*", content=(_paragraph("RODAPE"),)),
+        Endnote(ref="en-1", content=(_paragraph("FIM"),)),
+        Table(rows=(TableRow(cells=(TableCell(content=(_paragraph(broken),)), _cell("lado"))),)),
+        game,
+    )
+    printed = _compiled(result.path)
+    expected = ("RODAPE", "FIM", "alto", "baixo", "lado", "Ana", "[Copa]")
+    assert [word for word in expected if word not in printed] == []
 
 
 # --------------------------------------------------------------------------- #
@@ -343,6 +444,79 @@ def test_a_diagram_prints_its_label_and_stipulation(tmp_path: Path) -> None:
     assert {"Diagrama", "12a", "Legenda"} <= set(where), sorted(where)
     assert where["12a"][1] >= board.y1 - 1
     assert "99" not in where, "o rotulo explicito substitui o numero derivado"
+
+
+def test_a_tall_cell_holds_its_column_in_the_rows_below(tmp_path: Path) -> None:
+    """The cells of the next row used to slide left, under the tall one."""
+    table = Table(
+        rows=(
+            TableRow(cells=(_cell("alta", row_span=2), _cell("um"), _cell("dois"))),
+            TableRow(cells=(_cell("tres"), _cell("quatro"))),
+            TableRow(cells=(_cell("base"), _cell("cinco"), _cell("seis"))),
+        )
+    )
+    pages, _ = _pdf(tmp_path, table)
+    where = {word[4]: word for word in pages[0]}
+    for first, below in (("um", "tres"), ("dois", "quatro"), ("alta", "base")):
+        assert where[below][0] == pytest.approx(where[first][0], abs=0.5)
+        assert where[below][1] > where[first][1]
+
+
+def test_the_text_of_a_tall_cell_runs_down_its_rows(tmp_path: Path) -> None:
+    """It takes the height of the rows it spans, and only its last row grows for it."""
+    table = Table(
+        rows=(
+            TableRow(cells=(_cell(LONG_CELL, row_span=2), _cell("um"))),
+            TableRow(cells=(_cell("dois"),)),
+            TableRow(cells=(_cell("base"), _cell("tres"))),
+        )
+    )
+    pages, _ = _pdf(tmp_path, table)
+    where = {word[4]: word for word in pages[0]}
+    assert [word for word in LONG_CELL.split() if word not in where] == []
+    assert where["dois"][1] - where["um"][1] < 16
+    assert where["base"][1] > where["END"][1] + 5
+
+
+@pytest.mark.parametrize("above", [True, False])
+def test_a_table_prints_its_caption(tmp_path: Path, above: bool) -> None:
+    """On the side of the table the author chose."""
+    table = Table(
+        rows=(TableRow(cells=(_cell("celula"),)),),
+        caption=(Text(content="LEGENDA"),),
+        caption_above=above,
+        number=4,
+    )
+    pages, _ = _pdf(tmp_path, table)
+    expected = ["Tabela", "4", "LEGENDA"]
+    assert _text(pages).split() == ([*expected, "celula"] if above else ["celula", *expected])
+
+
+def test_a_diagram_prints_its_solution(tmp_path: Path) -> None:
+    """As in the DOCX: a study whose solution stays in the IR is not printed at all."""
+    diagram = Diagram(fen=KINGS, solution=GameScore(children=(MoveNode(san="Kb2", ply=1),)))
+    pages, _ = _pdf(tmp_path, diagram)
+    assert "1. Kb2" in _text(pages)
+
+
+def test_a_caption_above_the_board_is_printed_above_it(tmp_path: Path) -> None:
+    """``caption_position`` was read by nobody here."""
+    diagram = Diagram(
+        fen=KINGS,
+        caption=(Text(content="LEGENDA"),),
+        style=DiagramStyle(caption_position=CaptionPosition.ABOVE),
+    )
+    pages, _ = _pdf(tmp_path, diagram)
+    where = {word[4]: word for word in pages[0]}
+    assert where["LEGENDA"][3] < where["8"][1]
+
+
+def test_a_game_prints_its_nags_as_signs(tmp_path: Path) -> None:
+    """``$1`` is how PGN stores a ``!``; a dollar inside a comment is the author's."""
+    game = game_from_pgn("1. e4 $1 {custa $5} e5 $6 2. Nf3 $14 (2. f4 $4) *")
+    pages, _ = _pdf(tmp_path, game)
+    text = _text(pages)
+    assert "1. e4! {custa $5} 1... e5?! 2. Nf3\u2a72 (2. f4??) *" in text, ascii(text)
 
 
 # --------------------------------------------------------------------------- #

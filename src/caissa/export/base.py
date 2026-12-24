@@ -37,6 +37,7 @@ generalizado de PGN para os cinco formatos -- ver :mod:`caissa.export.fidelity`.
 from __future__ import annotations
 
 import abc
+import itertools
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -50,11 +51,15 @@ from caissa.core.model import (
     DegradationReport,
     DegradationWarning,
     Document,
+    Endnote,
+    Footnote,
     IRNode,
+    NoteRef,
     ParagraphProps,
     RunProps,
     StyleSheet,
     tag_of,
+    walk,
 )
 
 __all__ = [
@@ -71,6 +76,7 @@ __all__ = [
     "approximate",
     "full",
     "is_specified",
+    "note_markers",
     "substitute",
     "unsupported",
 ]
@@ -951,6 +957,30 @@ def merge_profiles(base: FormatProfile, name: str, **overrides: Any) -> FormatPr
         else:
             merged[key] = value
     return replace(base, **merged)
+
+
+def note_markers(document: Document) -> dict[str, str]:
+    """Give every note the marker its calls and its body both print.
+
+    Notes are numbered in the order they are called, and a note nobody calls
+    comes after them. A marker the author fixed stays, and no number repeats it.
+
+    Args:
+        document: The IR.
+
+    Returns:
+        The marker of each note, by ``ref``.
+    """
+    nodes = [node for _, node in walk(document)]
+    calls = [node for node in nodes if isinstance(node, NoteRef)]
+    notes = [node for node in nodes if isinstance(node, (Footnote, Endnote))]
+    fixed: dict[str, str] = {}
+    for node in (*notes, *calls):
+        if node.marker:
+            fixed.setdefault(node.ref, node.marker)
+    numbers = (str(number) for number in itertools.count(1) if str(number) not in fixed.values())
+    refs = dict.fromkeys(node.ref for node in (*calls, *notes))
+    return {ref: fixed.get(ref) or next(numbers) for ref in refs}
 
 
 def iter_set_run_properties(props: RunProps) -> Iterable[tuple[str, object]]:

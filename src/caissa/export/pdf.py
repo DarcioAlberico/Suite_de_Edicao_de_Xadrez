@@ -54,6 +54,7 @@ from caissa.core.model import (
     Alignment,
     Block,
     Callout,
+    CaptionPosition,
     CodeBlock,
     ColorSpace,
     Diagram,
@@ -70,7 +71,6 @@ from caissa.core.model import (
     ListKind,
     MathBlock,
     Measure,
-    NoteRef,
     PageBreak,
     Paragraph,
     ParagraphProps,
@@ -79,12 +79,12 @@ from caissa.core.model import (
     RunProps,
     SectionBreak,
     Table,
+    TableCell,
     TableOfContents,
     ThematicBreak,
     document_from_payload,
     document_to_payload,
     tag_of,
-    walk,
 )
 from caissa.export.base import (
     ExportContext,
@@ -92,6 +92,7 @@ from caissa.export.base import (
     ExportError,
     ExportOptions,
     ExportResult,
+    note_markers,
     unsupported,
 )
 from caissa.export.diagrams import DiagramRenderer
@@ -134,6 +135,9 @@ _FALLBACK_FILES: Mapping[str, tuple[str, ...]] = {
     # glyph ``NAG_SYMBOLS`` prints; DejaVu Sans lacks only ``⩲ ⩱ ⌓``.
     "symbol": ("seguisym.ttf", "DejaVuSans.ttf", "NotoSansSymbols2-Regular.ttf"),
 }
+
+_NAG_CODE = re.compile(r"\{[^}]*\}|\s\$(\d+)")
+"""A NAG in PGN movetext. A comment matches whole, because a ``$5`` in it is the author's."""
 
 _FACE_FALLBACK_ORDER: tuple[str, ...] = ("symbol", "roman", "bold", "italic", "bolditalic", "mono")
 """Which loaded faces to try, in order, for a character the run's own face lacks."""
@@ -633,7 +637,7 @@ class PdfExporter(Exporter):
         self.missing_glyphs: dict[str, int] = {}
         self._face_for_char: dict[tuple[str, str], EmbeddedFont | None] = {}
         self.vector_shapes = 0
-        self.note_markers = _note_markers(document)
+        self.note_markers = note_markers(document)
         self._lead: list[_Run] = []
         self._new_page()
 
@@ -1000,35 +1004,57 @@ class PdfExporter(Exporter):
 
     def _block_table(self, node: Table) -> None:
         self.context.audit_feature("table_spans", node=node, original="tabela")
-        columns = node.column_count or max(
-            (sum(cell.col_span for cell in row.cells) for row in node.rows), default=1
+        if node.caption_above:
+            self._table_caption(node)
+        grid = _cell_columns(node)
+        columns = max(
+            node.column_count, *(column + cell.col_span for row in grid for column, cell in row), 1
         )
         column_width = self.text_width / max(1, columns)
         gutter = self.body_size * 0.5
         line_height = self.body_size * self.leading
-        for row in node.rows:
+        # Each open cell: its left edge, the rows it still covers, its lines still to set.
+        cells: list[tuple[float, int, list[list[_Run]]]] = []
+        for number, (row, placed) in enumerate(zip(node.rows, grid, strict=True), start=1):
             self.context.count("nodes")
             self.context.audit_node_fields(row)
-            cells: list[tuple[float, list[list[_Run]]]] = []
-            column = 0
-            for cell in row.cells:
+            for column, cell in placed:
                 self.context.count("nodes")
                 self.context.audit_node_fields(cell)
                 lines = self._cell_lines(cell.content, cell.col_span * column_width - gutter)
-                cells.append((self.margin + column * column_width, lines))
-                column += cell.col_span
-            # An empty row still takes its line. A row that fits on a page is not
-            # split; a taller one is continued line by line, every column in step.
-            tallest = max([1, *(len(lines) for _, lines in cells)])
+                cells.append((self.margin + column * column_width, cell.row_span, lines))
+            # An empty row still takes its line, and a tall cell stretches only the
+            # last row it covers. A row that fits on a page is not split; a taller
+            # one is continued line by line, every column in step.
+            closing = [
+                len(lines) for _, left, lines in cells if left <= 1 or number == len(node.rows)
+            ]
+            tallest = max([1, *closing])
             height = tallest * line_height
             if self.cursor - height < self.margin and height <= self.height - 2 * self.margin:
                 self._new_page()
             for index in range(tallest):
                 self._space(line_height)
-                for x, lines in cells:
+                for x, _, lines in cells:
                     if index < len(lines):
                         self._draw_line(lines[index], x, self.cursor, 0.0)
+            cells = [(x, left - 1, lines[tallest:]) for x, left, lines in cells if left > 1]
+        if not node.caption_above:
+            self._table_caption(node)
         self._space(self.body_size * 0.6)
+
+    def _table_caption(self, node: Table) -> None:
+        """Set a table's number and caption, when it has them.
+
+        Args:
+            node: The table.
+        """
+        size = self.body_size * 0.86
+        runs = self._runs(node.caption, RunProps(font_size=Measure.points(size)))
+        if node.number is not None:
+            face = self._face(RunProps(font_weight=700))
+            runs.insert(0, _Run(f"Tabela {node.number} ", face, size))
+        self._place(runs, Alignment.CENTER, self.body_size * self.leading)
 
     def _cell_lines(self, blocks: Sequence[Block], width: float) -> list[list[_Run]]:
         """Break the content of a table cell into lines no wider than its column.
@@ -1081,14 +1107,19 @@ class PdfExporter(Exporter):
         rendered = self.diagrams.svg(node)
         width = min(self.text_width, rendered.width_mm * MM_TO_PT)
         height = width * rendered.aspect
-        stipulation = [
-            _Run(node.stipulation or "", self._face(RunProps(italic=True)), self.body_size * 0.86)
+        above = [
+            [_Run(node.stipulation or "", self._face(RunProps(italic=True)), self.body_size * 0.86)]
         ]
+        caption = self._diagram_caption(node)
+        if node.style.caption_position is CaptionPosition.ABOVE:
+            above.insert(0, caption)
+            caption = []
         line_height = self.body_size * self.leading
-        above = len(self._break_lines(stipulation, self.text_width)) * line_height
-        if self.cursor - above - height - self.body_size * 2 < self.margin:
+        lines_above = sum(len(self._break_lines(runs, self.text_width)) for runs in above)
+        if self.cursor - lines_above * line_height - height - self.body_size * 2 < self.margin:
             self._new_page()
-        self._place(stipulation, Alignment.CENTER, line_height)
+        for runs in above:
+            self._place(runs, Alignment.CENTER, line_height)
         self._space(self.body_size * 0.5)
         painter = _SvgPainter(self.stream, self.chess_face)
         left = self.margin + (self.text_width - width) / 2
@@ -1098,27 +1129,40 @@ class PdfExporter(Exporter):
             self.skipped[name] = self.skipped.get(name, 0) + count
         self.context.count("diagrams")
         self.cursor -= height
-        if node.caption or node.number is not None or node.label:
-            label = node.label or (
-                f"Diagrama {node.number}" if node.number is not None else "Diagrama"
-            )
-            runs = [_Run(label + " ", self._face(RunProps(font_weight=700)), self.body_size * 0.86)]
-            runs.extend(
-                self._runs(
-                    node.caption or (),
-                    RunProps(font_size=Measure.points(self.body_size * 0.86)),
-                )
-            )
+        if caption:
             self._space(self.body_size * 0.8)
-            self._place(runs, Alignment.CENTER, line_height)
+            self._place(caption, Alignment.CENTER, line_height)
         self._space(self.body_size * 0.6)
+        if node.solution is not None and node.solution.children:
+            self._block_game_score(node.solution)
+
+    def _diagram_caption(self, node: Diagram) -> list[_Run]:
+        """A diagram's label and caption.
+
+        Args:
+            node: The diagram.
+
+        Returns:
+            The runs; empty when it has neither.
+        """
+        if not (node.caption or node.number is not None or node.label):
+            return []
+        size = self.body_size * 0.86
+        label = node.label or (f"Diagrama {node.number}" if node.number is not None else "Diagrama")
+        return [
+            _Run(label + " ", self._face(RunProps(font_weight=700)), size),
+            *self._runs(node.caption, RunProps(font_size=Measure.points(size))),
+        ]
 
     def _block_image_block(self, node: ImageBlock) -> None:
         self.context.audit_feature("images", node=node, original=node.resource)
 
     def _block_game_score(self, node: GameScore) -> None:
         self.context.count("games")
-        text = game_to_pgn(node, include_headers=False)
+        text = _NAG_CODE.sub(
+            lambda match: match[0] if match[1] is None else nag_symbol(int(match[1])),
+            game_to_pgn(node, include_headers=False),
+        )
         self._place(
             [_Run(text, self.faces["roman"], self.body_size)],
             Alignment.JUSTIFY,
@@ -1506,28 +1550,36 @@ def _freeze(entries: Sequence[OutlineEntry]) -> list[OutlineEntry]:
     ]
 
 
-def _note_markers(document: Document) -> dict[str, str]:
-    """Give every note the marker its calls and its body both print.
+def _cell_columns(table: Table) -> list[list[tuple[int, TableCell]]]:
+    """Find the column each cell starts at.
 
-    Notes are numbered in the order they are called, and a note nobody calls
-    comes after them. A marker the author fixed stays, and no number repeats it.
+    A cell covered by a taller neighbour above is simply absent from its row, so
+    the cells after it have to step over the column.
 
     Args:
-        document: The IR.
+        table: The table.
 
     Returns:
-        The marker of each note, by ``ref``.
+        ``(column, cell)`` pairs for each row.
     """
-    nodes = [node for _, node in walk(document)]
-    calls = [node for node in nodes if isinstance(node, NoteRef)]
-    notes = [node for node in nodes if isinstance(node, (Footnote, Endnote))]
-    fixed: dict[str, str] = {}
-    for node in (*notes, *calls):
-        if node.marker:
-            fixed.setdefault(node.ref, node.marker)
-    numbers = (str(number) for number in itertools.count(1) if str(number) not in fixed.values())
-    refs = dict.fromkeys(node.ref for node in (*calls, *notes))
-    return {ref: fixed.get(ref) or next(numbers) for ref in refs}
+    grid: list[list[tuple[int, TableCell]]] = []
+    covered: dict[int, int] = {}
+    for row in table.rows:
+        placed: list[tuple[int, TableCell]] = []
+        below = {column: left - 1 for column, left in covered.items() if left > 1}
+        column = 0
+        for cell in row.cells:
+            while column in covered:
+                column += 1
+            placed.append((column, cell))
+            if cell.row_span > 1:
+                below.update(
+                    dict.fromkeys(range(column, column + cell.col_span), cell.row_span - 1)
+                )
+            column += cell.col_span
+        grid.append(placed)
+        covered = below
+    return grid
 
 
 def _merge(base: RunProps, extra: RunProps | None) -> RunProps:

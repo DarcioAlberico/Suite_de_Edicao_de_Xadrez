@@ -98,6 +98,7 @@ from caissa.export.base import (
     Exporter,
     ExportOptions,
     ExportResult,
+    note_markers,
     substitute,
     unsupported,
 )
@@ -181,26 +182,38 @@ error, not a missing glyph. The figurines have to become the package's own
 commands before they reach the file.
 """
 
+_GLYPH_MACRO: dict[str, str] = {
+    **{char: f"\\sym{name}{{}}" for char, name in _FIGURINE_MACRO.items()},
+    "\u25a1": "\\onlymove{}",
+    "\u221e": "\\unclear{}",
+    "\u2a72": "\\wbetter{}",
+    "\u2a71": "\\bbetter{}",
+    "\u2213": "\\bupperhand{}",
+    "\u2a00": "\\zugzwang{}",
+    "\u27f3": "\\devadvantage{}",
+    "\u21c6": "\\counterplay{}",
+    "\u2a01": "\\timelimit{}",
+    "\u2206": "\\withidea{}",
+    "\u2207": "\\ensuremath{\\nabla}",
+    "\u2313": "\\betteris{}",
+    "\u2264": "\\ensuremath{\\leq}",
+}
+"""The figurines, and the signs ``nag_symbol`` prints that ``inputenc`` refuses.
+
+The other signs it prints (``\u00b1``, ``\u2191``, ``\u2192``, ``\u00a9``) compile as they are.
+"""
+
 
 def _figurines_to_macros(text: str) -> str:
-    """Replace Unicode chess glyphs with ``chessfss`` commands.
+    """Replace the chess glyphs and signs ``inputenc`` refuses with commands.
 
     Args:
         text: Already-escaped LaTeX text.
 
     Returns:
-        The text with every figurine drawn by the chess font.
+        The text with every figurine and sign drawn by a font that has it.
     """
-    if not any(char in _FIGURINE_MACRO for char in text):
-        return text
-    return "".join(
-        (
-            f"\\sym{_FIGURINE_MACRO[char]}{{}}"
-            if char in _FIGURINE_MACRO
-            else char
-        )
-        for char in text
-    )
+    return "".join(_GLYPH_MACRO.get(char, char) for char in text)
 
 
 _CELL_SPEC: dict[str, str] = {
@@ -254,6 +267,7 @@ class LatexExporter(Exporter):
         self._context = context
         self._diagrams = DiagramRenderer(context)
         self._notes: list[Footnote | Endnote] = []
+        self._note_markers = note_markers(document)
         self._in_cell = 0
 
         settings = tex.LatexOptions(
@@ -405,8 +419,13 @@ class LatexExporter(Exporter):
         # is uppercased. A ``\chessboard[setfen=...]`` that goes through that
         # comes out as ``SETFEN`` and stops the compiler. The optional argument
         # is LaTeX's own answer: plain text travels, the real title stays put.
-        short = tex.escape_latex(
-            node.toc_text or inline_plain_text(node.content, self._context.document)
+        # A chess glyph still needs its macro there, which a PDF bookmark cannot
+        # hold: ``\\texorpdfstring`` leaves it out of the bookmark alone.
+        short = "".join(
+            f"\\texorpdfstring{{{_GLYPH_MACRO[char]}}}{{}}" if char in _GLYPH_MACRO else char
+            for char in tex.escape_latex(
+                node.toc_text or inline_plain_text(node.content, self._context.document)
+            )
         )
         optional = f"[{short}]" if star == "" and short else ""
         return f"\\{command}{star}{optional}{{{body}}}{label}"
@@ -491,6 +510,13 @@ class LatexExporter(Exporter):
                 spec = _CELL_SPEC.get(
                     cell.alignment.value if cell.alignment else "left", "l"
                 )
+                if "\\\\\n" in body:
+                    # In LR mode the break would end the row; a paragraph box has lines.
+                    align = {"c": "\\centering", "r": "\\raggedleft"}.get(spec, "\\raggedright")
+                    body = (
+                        f"\\parbox[t]{{\\dimexpr\\linewidth*{cell.col_span}/{columns}"
+                        f"-2\\tabcolsep\\relax}}{{{align} {body}\\strut}}"
+                    )
                 if cell.col_span > 1 or spec != "l":
                     body = f"\\multicolumn{{{cell.col_span}}}{{|{spec}|}}{{{body}}}"
                 if cell.row_span > 1:
@@ -524,7 +550,7 @@ class LatexExporter(Exporter):
         caption = self.inlines(node.caption) if node.caption else None
         return tex.diagram_block(
             node.fen,
-            caption=caption,
+            caption_tex=caption,
             number=node.number is not None,
             marks=marks,
             inverse=node.orientation == "black",
@@ -579,6 +605,7 @@ class LatexExporter(Exporter):
     def _block_game_score(self, node: GameScore) -> str:
         """A game as ``\\newchessgame`` plus ``\\mainline``: the moves stay text."""
         self._context.count("games")
+        heading = self._game_heading(node)
         board = _starting_board(node.initial_fen)
         if board is None or not _replays(node.children, board):
             # ``\\mainline`` hands the moves to xskak, which replays them on a
@@ -598,12 +625,36 @@ class LatexExporter(Exporter):
                     "sem tabuleiro que a acompanhe."
                 ),
             )
-            return f"\\begin{{quote}}{_typed_moves(node)}\\end{{quote}}"
-        parts = [tex.newgame(node.initial_fen if node.initial_fen else None)]
+            moves = _typed_moves(node, show_result=node.render.show_result)
+            return "\n".join([*heading, f"\\begin{{quote}}{moves}\\end{{quote}}"])
+        parts = [*heading, tex.newgame(node.initial_fen if node.initial_fen else None)]
         if node.initial_comment.strip():
             parts.append(_prose(node.initial_comment))
         parts.extend(self._game_line(node.children, board, tex.mainline))
+        if node.render.show_result:
+            parts.append(node.result)
         return "\n".join(parts)
+
+    def _game_heading(self, node: GameScore) -> list[str]:
+        """The title, the players and the event, as far as the game knows them.
+
+        Args:
+            node: The game.
+
+        Returns:
+            One LaTeX piece, or none.
+        """
+        headers = node.headers
+        lines = [node.title or ""]
+        if node.render.show_headers:
+            if {headers.white, headers.black} - {"", "?"}:
+                lines.append(f"{headers.white} -- {headers.black}")
+            place = (headers.event, headers.site, headers.date)
+            lines.append(", ".join(part for part in place if part not in ("", "?", "????.??.??")))
+        body = "\\\\ ".join(_prose(line) for line in lines if line)
+        if not body:
+            return []
+        return [f"\\textbf{{{body}}}" if self._in_cell else f"\\gameheading{{{body}}}"]
 
     def _game_line(
         self, children: Sequence[MoveNode], board: chess.Board, command: Callable[[str], str]
@@ -699,7 +750,10 @@ class LatexExporter(Exporter):
                 )
 
     def _block_footnote(self, node: Footnote) -> str:
-        return f"\\footnote{{{self.blocks(node.content)}}}"
+        # The call stands in the text, so the note prints that mark and no other.
+        marker = tex.escape_latex(self._note_markers[node.ref])
+        body = self.blocks(node.content)
+        return f"{{\\renewcommand{{\\thefootnote}}{{{marker}}}\\footnotetext{{{body}}}}}"
 
     def _block_endnote(self, node: Endnote) -> str:
         self._notes.append(node)
@@ -745,8 +799,11 @@ class LatexExporter(Exporter):
     def _endnotes(self) -> str:
         """Render the collected endnotes as a final section."""
         parts = ["\\section*{Notas}", "\\begin{enumerate}"]
-        for note in self._notes:
-            parts.append(f"  \\item {self.blocks(note.content)}")
+        # Every body before the sort: a note may stand inside another.
+        printed = [(note.ref, self.blocks(note.content)) for note in self._notes]
+        order = list(self._note_markers)
+        for ref, body in sorted(printed, key=lambda item: order.index(item[0])):
+            parts.append(f"  \\item[{{{tex.escape_latex(self._note_markers[ref])}}}] {body}")
         parts.append("\\end{enumerate}")
         return "\n".join(parts)
 
@@ -830,7 +887,7 @@ class LatexExporter(Exporter):
         return _figurines_to_macros(tex.escape_latex(nag_symbol(node.nag)))
 
     def _inline_note_ref(self, node: NoteRef) -> str:
-        return f"\\textsuperscript{{{tex.escape_latex(node.marker or node.ref)}}}"
+        return f"\\textsuperscript{{{tex.escape_latex(self._note_markers[node.ref])}}}"
 
     def _inline_inline_diagram(self, node: InlineDiagram) -> str:
         self._context.count("diagrams")
