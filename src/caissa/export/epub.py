@@ -328,7 +328,7 @@ class EpubExporter(Exporter):
         identifier = document.metadata.identifier or f"urn:uuid:{uuid4()}"
         modified = document.metadata.modified or datetime.now(UTC)
 
-        toc = builder.toc_html(
+        entries = builder.toc_entries(
             hrefs={anchor: f"{text_files[anchor]}#{anchor}" for _, anchor, _ in builder.headings}
         )
         sections = [
@@ -336,7 +336,7 @@ class EpubExporter(Exporter):
                 name=section.name,
                 title=section.title,
                 body=fill_toc(
-                    resolve_links(section.body, section.name, text_files, context), toc
+                    resolve_links(section.body, section.name, text_files, context), entries
                 ),
                 anchors=section.anchors,
                 headings=section.headings,

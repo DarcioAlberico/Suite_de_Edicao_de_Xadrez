@@ -3453,25 +3453,23 @@ class XhtmlBuilder:
             f"<h2>Notas</h2>\n" + "\n".join(items) + "\n</section>"
         )
 
-    def toc_html(self, *, hrefs: Mapping[str, str] | None = None) -> str:
-        """Render a nested table of contents from the headings seen so far.
+    def toc_entries(
+        self, *, hrefs: Mapping[str, str] | None = None
+    ) -> list[tuple[int, str, str]]:
+        """List the headings seen so far, as :func:`nested_list` takes them.
 
         Args:
             hrefs: Optional map from anchor to a cross-file href, for site and
                 EPUB output where the target is in another document.
 
         Returns:
-            The ``<ol>`` tree, empty when there are no headings.
+            ``(level, href, title)`` triples in document order.
         """
-        if not self.headings:
-            return ""
         targets = hrefs or {}
-        return nested_list(
-            [
-                (level, targets.get(anchor, f"#{anchor}"), title)
-                for level, anchor, title in self.headings
-            ]
-        )
+        return [
+            (level, targets.get(anchor, f"#{anchor}"), title)
+            for level, anchor, title in self.headings
+        ]
 
     def index_html(self) -> str:
         """Render the back-of-book index from the entries seen so far.
@@ -3892,7 +3890,7 @@ class HtmlExporter(Exporter):
         Returns:
             The result.
         """
-        body = fill_toc(body, builder.toc_html())
+        body = fill_toc(body, builder.toc_entries())
         # Render every fragment before the stylesheet is read: the notes and the
         # index register classes of their own, and a class registered after the
         # <style> element is written is a run whose formatting silently vanished.
@@ -3960,7 +3958,7 @@ class HtmlExporter(Exporter):
         for name, chunk in zip(names, whole, strict=True):
             for anchor in anchors_in(chunk):
                 files.setdefault(anchor, name)
-        toc = builder.toc_html(
+        entries = builder.toc_entries(
             hrefs={anchor: f"{files[anchor]}#{anchor}" for _, anchor, _ in builder.headings}
         )
 
@@ -3968,8 +3966,8 @@ class HtmlExporter(Exporter):
         for index, (name, chunk) in enumerate(zip(names, sections)):
             content = [
                 _book_head(document) if index == 0 else "",
-                f'<nav class="toc">{toc}</nav>' if index == 0 else "",
-                f"<main>\n{fill_toc(chunk, toc)}\n</main>",
+                f'<nav class="toc">{nested_list(entries)}</nav>' if index == 0 else "",
+                f"<main>\n{fill_toc(chunk, entries)}\n</main>",
                 _site_nav(names, index),
                 notes if index == len(sections) - 1 else "",
                 index_html if index == len(sections) - 1 else "",
@@ -4170,21 +4168,31 @@ def _site_nav(names: Sequence[str], index: int) -> str:
     return f'<nav class="pager">{" &#183; ".join(links)}</nav>'
 
 
-def fill_toc(body: str, toc: str) -> str:
-    """Put the generated list in every table-of-contents placeholder, under its title.
+_TOC_BLOCK = re.compile(
+    r'<nav[^<>]*\sdata-min-level="(-?\d+)" data-max-level="(-?\d+)"[^<>]*'
+    r'\sdata-toc-placeholder="1">.*?(?=</nav>)',
+    re.S,
+)
+
+
+def fill_toc(body: str, entries: Sequence[tuple[int, str, str]]) -> str:
+    """Put its list in every table-of-contents placeholder, under its title.
 
     Args:
         body: The rendered blocks.
-        toc: The generated list.
+        entries: ``(level, href, title)`` triples of the whole book.
 
     Returns:
-        The markup with the placeholders filled.
+        The markup, each placeholder with the levels its own block asks for.
     """
-    if 'data-toc-placeholder="1"' not in body or not toc:
-        return body
-    return re.sub(
-        r'(data-toc-placeholder="1">.*?)(?=</nav>)', lambda match: match[1] + toc, body, flags=re.S
-    )
+
+    def fill(match: re.Match[str]) -> str:
+        shallowest, deepest = int(match[1]), int(match[2])
+        return match[0] + nested_list(
+            [entry for entry in entries if shallowest <= entry[0] <= deepest]
+        )
+
+    return _TOC_BLOCK.sub(fill, body)
 
 
 def _head(

@@ -420,6 +420,31 @@ def test_a_contents_block_lists_the_book_under_its_title(tmp_path: Path, kind: s
 
 
 @pytest.mark.parametrize("kind", FORMATS)
+def test_each_contents_block_keeps_to_its_own_levels(tmp_path: Path, kind: str) -> None:
+    document = Document(
+        body=(
+            TableOfContents(min_level=1, max_level=1),
+            TableOfContents(min_level=2, max_level=3),
+            TableOfContents(min_level=5, max_level=6),
+            *(_heading(f"H{level}", level=level) for level in (1, 2, 3, 4)),
+        )
+    )
+    pages = _audit(_export(document, tmp_path, kind))
+    navs = [nav for root in pages.values() for nav in root.iter("nav")]
+    blocks = [nav for nav in navs if nav.get("data-ir") == "table_of_contents"]
+    assert [[_outline(child) for child in nav if child.tag == "ol"] for nav in blocks] == [
+        [[["H1"]]],
+        [[["H2", [["H3"]]]]],
+        [],
+    ]
+    whole = [["H1", [["H2", [["H3", [["H4"]]]]]]]]
+    automatic = [nav for nav in navs if nav not in blocks and "toc" in (nav.get("id"),
+                                                                       nav.get("class"))]
+    lists = [_outline(child) for nav in automatic for child in nav if child.tag == "ol"]
+    assert lists == ([] if kind == "single" else [whole])
+
+
+@pytest.mark.parametrize("kind", FORMATS)
 def test_the_levels_of_an_index_entry_are_told_apart_by_a_dash(tmp_path: Path, kind: str) -> None:
     entry = IndexEntry(terms=("Defesa", "Índia & Grünfeld"))
     pages = _audit(_export(Document(body=(_paragraph("a", entry),)), tmp_path, kind))
