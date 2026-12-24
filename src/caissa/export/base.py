@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import abc
 import itertools
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -50,6 +51,7 @@ from caissa.core.model import (
     DegradationRecorder,
     DegradationReport,
     DegradationWarning,
+    Diagram,
     Document,
     Endnote,
     Footnote,
@@ -80,6 +82,7 @@ __all__ = [
     "cell_columns",
     "full",
     "game_heading",
+    "solution_of",
     "is_specified",
     "note_markers",
     "substitute",
@@ -1020,6 +1023,27 @@ def cell_columns(table: Table) -> list[list[tuple[int, TableCell]]]:
     return grid
 
 
+def solution_of(diagram: Diagram) -> GameScore | None:
+    """The solution to print under a diagram.
+
+    Args:
+        diagram: The diagram.
+
+    Returns:
+        The moves, played from the diagram's position when they name no other, or
+        ``None``. ``*`` says a game has not ended, and a solution is not a game:
+        it is not printed.
+    """
+    solution = diagram.solution
+    if solution is None or not solution.children:
+        return None
+    if not solution.initial_fen:
+        solution = replace(solution, initial_fen=diagram.fen)
+    if solution.result == "*":
+        solution = replace(solution, render=replace(solution.render, show_result=False))
+    return solution
+
+
 def game_heading(node: GameScore) -> list[str]:
     """What is printed above a game: its title, the players and the event.
 
@@ -1037,8 +1061,9 @@ def game_heading(node: GameScore) -> list[str]:
     if node.render.show_headers:
         if {headers.white, headers.black} - {"", "?"}:
             lines.append(f"{headers.white} \u2013 {headers.black}")
-        place = (headers.event, headers.site, headers.date)
-        lines.append(", ".join(part for part in place if part not in ("", "?", "????.??.??")))
+        date = re.sub(r"(\.\?\?)+$", "", headers.date)
+        place = (headers.event, headers.site, date)
+        lines.append(", ".join(part for part in place if part not in ("", "?", "????")))
     return [line for line in lines if line]
 
 

@@ -229,7 +229,7 @@ def test_a_game_says_who_played_and_how_it_ended(tmp_path: Path) -> None:
         '[Result "1-0"]\n\n1. e4 e5 1-0'
     )
     body, _ = _latex(tmp_path, game)
-    assert "\\gameheading{Ana \u2013 Bia\\\\ Copa \\& Liga, 1999.??.??}\n\\newchessgame" in body
+    assert "\\gameheading{Ana \u2013 Bia\\\\ Copa \\& Liga, 1999}\n\\newchessgame" in body
     assert "\\mainline{1. e4 e5}\n1-0" in body
 
 
@@ -572,7 +572,7 @@ def test_a_game_prints_its_nags_as_signs(tmp_path: Path) -> None:
     game = game_from_pgn("1. e4 $1 {custa $5} e5 $6 2. Nf3 $14 (2. f4 $4) *")
     pages, _ = _pdf(tmp_path, game)
     text = _text(pages)
-    assert "1. e4! {custa $5} 1... e5?! 2. Nf3\u2a72 (2. f4??) *" in text, ascii(text)
+    assert "1. e4! custa $5 1... e5?! 2. Nf3\u2a72 (2. f4??) *" in text, ascii(text)
 
 
 def test_a_pdf_game_says_who_played(tmp_path: Path) -> None:
@@ -582,7 +582,7 @@ def test_a_pdf_game_says_who_played(tmp_path: Path) -> None:
         '[Result "1-0"]\n\n1. e4 e5 1-0'
     )
     pages, _ = _pdf(tmp_path, game)
-    assert _text(pages) == "Ana \u2013 Bia Copa, 1999.??.?? 1. e4 e5 1-0"
+    assert _text(pages) == "Ana \u2013 Bia Copa, 1999 1. e4 e5 1-0"
 
 
 def test_the_render_options_silence_the_pdf_header_and_result(tmp_path: Path) -> None:
@@ -689,3 +689,68 @@ def _full_disk_for(monkeypatch: pytest.MonkeyPatch, victim: str) -> None:
     monkeypatch.setattr(Path, "open", open_)
     monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
     monkeypatch.setattr(os, "fdopen", fdopen)
+
+
+# --------------------------------------------------------------------------- #
+# What only looking at the page showed
+# --------------------------------------------------------------------------- #
+def _rows(pages: list[list[tuple]]) -> list[str]:
+    """The printed lines, top to bottom, each as its words."""
+    lines: dict[tuple[int, int], list[str]] = {}
+    for number, page in enumerate(pages):
+        for word in page:
+            lines.setdefault((number, round(word[3])), []).append(word[4])
+    return [" ".join(words) for _, words in sorted(lines.items())]
+
+
+def test_a_list_item_starts_on_the_line_of_its_marker(tmp_path: Path) -> None:
+    inner = ListBlock(items=(ListItem(content=(_paragraph("roque"),)),))
+    outer = ListBlock(
+        kind=ListKind.ORDERED,
+        items=(
+            ListItem(content=(_paragraph("Desenvolver"), _paragraph("Sem pressa"))),
+            ListItem(content=(inner,)),
+        ),
+    )
+    pages, _ = _pdf(tmp_path, outer)
+    assert _rows(pages) == ["1. Desenvolver", "Sem pressa", "2.", "\u2022 roque"]
+
+
+def test_a_list_inside_a_cell_starts_on_the_line_of_its_marker(tmp_path: Path) -> None:
+    items = ListBlock(
+        kind=ListKind.ORDERED,
+        items=tuple(ListItem(content=(_paragraph(text),)) for text in ("um", "dois")),
+    )
+    pages, _ = _pdf(tmp_path, Table(rows=(TableRow(cells=(TableCell(content=(items,)),)),)))
+    assert _rows(pages) == ["1. um", "2. dois"]
+
+
+def test_a_comment_is_printed_without_the_braces_of_the_file(tmp_path: Path) -> None:
+    pages, _ = _pdf(tmp_path, game_from_pgn("1. e4 {vale $5 aqui} e5 (1... c5 {Siciliana}) *"))
+    assert _text(pages) == "1. e4 vale $5 aqui 1... e5 (1... c5 Siciliana) *"
+
+
+def test_an_unknown_day_is_left_out_of_the_date(tmp_path: Path) -> None:
+    def dated(date: str) -> str:
+        headers = GameHeaders(event="Roma", date=date)
+        return _latex(tmp_path, GameScore(headers=headers))[0]
+
+    assert "Roma, 1620}" in dated("1620.??.??")
+    assert "Roma, 1620.05}" in dated("1620.05.??")
+    assert "Roma, 1620.05.02}" in dated("1620.05.02")
+
+
+def test_a_solution_does_not_print_the_mark_of_an_unfinished_game(tmp_path: Path) -> None:
+    fen = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
+    diagram = Diagram(fen=fen, solution=GameScore(children=(MoveNode(san="Rd8#", ply=1),)))
+    assert _text(_pdf(tmp_path, diagram)[0]).endswith("1. Rd8#")
+    assert _latex(tmp_path, diagram)[0].rstrip().endswith("\\mainline{1. Rd8#}")
+
+
+def test_a_long_cell_breaks_its_line_instead_of_leaving_the_page(tmp_path: Path) -> None:
+    long = "um texto comprido que precisa quebrar dentro da sua coluna"
+    row = TableRow(cells=(_cell(long), _cell("1620"), _cell("60%")))
+    body, _ = _latex(tmp_path, Table(rows=(row,)))
+    box = "\\parbox[t]{\\dimexpr\\linewidth*1/3-2\\tabcolsep\\relax}"
+    assert f"{box}{{\\raggedright {long}" in body
+    assert "\\strut} & 1620 & 60\\%" in body

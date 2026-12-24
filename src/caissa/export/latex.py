@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -102,6 +102,7 @@ from caissa.export.base import (
     cell_columns,
     game_heading,
     note_markers,
+    solution_of,
     substitute,
     unsupported,
 )
@@ -218,6 +219,9 @@ def _figurines_to_macros(text: str) -> str:
     """
     return "".join(_GLYPH_MACRO.get(char, char) for char in text)
 
+
+_LINE_CHARS = 70
+"""About how many characters fit in a line of the page: a cell with more than its share wraps."""
 
 _CELL_SPEC: dict[str, str] = {
     "left": "l",
@@ -547,8 +551,9 @@ class LatexExporter(Exporter):
         finally:
             self._in_cell -= 1
         spec = _CELL_SPEC.get(cell.alignment.value if cell.alignment else "left", "l")
-        if "\\\\\n" in body:
-            # In LR mode the break would end the row; a paragraph box has lines.
+        if "\\\\\n" in body or len(body) * columns > _LINE_CHARS * cell.col_span:
+            # In LR mode a break would end the row, and a long text would run off the
+            # page; a paragraph box has lines.
             align = {"c": "\\centering", "r": "\\raggedleft"}.get(spec, "\\raggedright")
             body = (
                 f"\\parbox[t]{{\\dimexpr\\linewidth*{cell.col_span}/{columns}"
@@ -583,11 +588,9 @@ class LatexExporter(Exporter):
             inverse=node.orientation == "black",
             stipulation=node.stipulation,
         )
-        if node.solution is None or not node.solution.children:
+        solution = solution_of(node)
+        if solution is None:
             return board
-        solution = node.solution
-        if not solution.initial_fen:
-            solution = replace(solution, initial_fen=node.fen)
         return f"{board}\n{self._block_game_score(solution)}"
 
     def _block_image_block(self, node: ImageBlock) -> str:

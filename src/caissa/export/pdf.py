@@ -68,6 +68,7 @@ from caissa.core.model import (
     ImageBlock,
     Inline,
     ListBlock,
+    ListItem,
     ListKind,
     MathBlock,
     Measure,
@@ -94,6 +95,7 @@ from caissa.export.base import (
     cell_columns,
     game_heading,
     note_markers,
+    solution_of,
     unsupported,
 )
 from caissa.export.diagrams import DiagramRenderer
@@ -959,11 +961,11 @@ class PdfExporter(Exporter):
         for index, item in enumerate(node.items, start=1):
             self.context.count("nodes")
             self.context.audit_node_fields(item)
-            self._place(
-                self._item_marker(node, index),
-                Alignment.LEFT,
-                self.body_size * self.leading,
-            )
+            marker = self._item_marker(node, index)
+            if _marker_leads(node, item):
+                self._lead = marker
+            else:
+                self._place(marker, Alignment.LEFT, self.body_size * self.leading)
             self.margin += 12
             self.blocks(item.content)
             self.margin -= 12
@@ -1057,12 +1059,15 @@ class PdfExporter(Exporter):
             runs.insert(0, _Run(f"Tabela {node.number} ", face, size))
         self._place(runs, Alignment.CENTER, self.body_size * self.leading)
 
-    def _cell_lines(self, blocks: Sequence[Block], width: float) -> list[list[_Run]]:
+    def _cell_lines(
+        self, blocks: Sequence[Block], width: float, lead: Sequence[_Run] = ()
+    ) -> list[list[_Run]]:
         """Break the content of a table cell into lines no wider than its column.
 
         Args:
             blocks: The cell's blocks.
             width: The room there is, in points.
+            lead: What the first paragraph starts with: the marker of a list item.
 
         Returns:
             The lines, top to bottom.
@@ -1076,7 +1081,8 @@ class PdfExporter(Exporter):
                     font_size=Measure.points(self.body_size * 0.9),
                     font_weight=700 if isinstance(block, Heading) else None,
                 )
-                runs = self._runs(block.content, props)
+                runs = [*lead, *self._runs(block.content, props)]
+                lead = ()
                 lines.extend(line for line, _ in self._break_lines(runs, width))
             elif isinstance(block, ListBlock):
                 self.context.count("nodes")
@@ -1084,8 +1090,12 @@ class PdfExporter(Exporter):
                     self.context.count("nodes")
                     self.context.audit_node_fields(item)
                     marker = self._item_marker(block, index)
-                    lines.extend(line for line, _ in self._break_lines(marker, width))
-                    lines.extend(self._cell_lines(item.content, width))
+                    for run in marker:
+                        run.size *= 0.9
+                    if not _marker_leads(block, item):
+                        lines.extend(line for line, _ in self._break_lines(marker, width))
+                        marker = []
+                    lines.extend(self._cell_lines(item.content, width, marker))
             else:
                 self.context.degrade(
                     unsupported("Esta celula tem um bloco que este escritor so compoe fora dela."),
@@ -1134,8 +1144,9 @@ class PdfExporter(Exporter):
             self._space(self.body_size * 0.8)
             self._place(caption, Alignment.CENTER, line_height)
         self._space(self.body_size * 0.6)
-        if node.solution is not None and node.solution.children:
-            self._block_game_score(node.solution)
+        solution = solution_of(node)
+        if solution is not None:
+            self._block_game_score(solution)
 
     def _diagram_caption(self, node: Diagram) -> list[_Run]:
         """A diagram's label and caption.
@@ -1174,7 +1185,7 @@ class PdfExporter(Exporter):
         for line in heading:
             self._emit(line, Alignment.CENTER, line_height, last=True)
         text = _NAG_CODE.sub(
-            lambda match: match[0] if match[1] is None else nag_symbol(int(match[1])),
+            lambda match: match[0][1:-1] if match[1] is None else nag_symbol(int(match[1])),
             game_to_pgn(node, include_headers=False),
         )
         if not node.render.show_result:
@@ -1610,6 +1621,13 @@ def _split_words(runs: Sequence[_Run]) -> list[_Run]:
                 continue
             words.append(replace(run, text=" " if piece.isspace() else piece))
     return words
+
+
+def _marker_leads(node: ListBlock, item: ListItem) -> bool:
+    """Whether the item's text starts on the line of its marker, as a term's never does."""
+    return node.kind is not ListKind.DEFINITION and isinstance(
+        next(iter(item.content), None), Paragraph
+    )
 
 
 def _fitting(word: _Run, width: float) -> list[tuple[_Run, float]]:
