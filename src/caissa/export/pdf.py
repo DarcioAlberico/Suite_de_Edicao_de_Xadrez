@@ -39,6 +39,7 @@ this writer.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -48,6 +49,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 from xml.etree import ElementTree as ET
 
+from caissa.core.atomic import write_text_atomically
 from caissa.core.model import (
     Alignment,
     Block,
@@ -68,6 +70,7 @@ from caissa.core.model import (
     ListKind,
     MathBlock,
     Measure,
+    NoteRef,
     PageBreak,
     Paragraph,
     ParagraphProps,
@@ -81,8 +84,16 @@ from caissa.core.model import (
     document_from_payload,
     document_to_payload,
     tag_of,
+    walk,
 )
-from caissa.export.base import ExportContext, Exporter, ExportError, ExportOptions, ExportResult
+from caissa.export.base import (
+    ExportContext,
+    Exporter,
+    ExportError,
+    ExportOptions,
+    ExportResult,
+    unsupported,
+)
 from caissa.export.diagrams import DiagramRenderer
 from caissa.export.pdfwrite import (
     ContentStream,
@@ -96,6 +107,7 @@ from caissa.export.pdfwrite import (
 )
 from caissa.export.profiles import PDF_PROFILE
 from caissa.export.text import figurine_char, game_to_pgn, nag_symbol, render_move
+from caissa.typeset.svgpdf import _transform
 
 __all__ = ["SIDECAR_SUFFIX", "PdfExporter", "PdfOptions", "read_pdf"]
 
@@ -158,8 +170,6 @@ class PdfOptions(ExportOptions):
 # --------------------------------------------------------------------------- #
 _NUMBER = re.compile(r"-?\d*\.?\d+(?:[eE][-+]?\d+)?")
 _COMMAND = re.compile(r"([MLCZmlczHhVv])([^MLCZmlczHhVv]*)")
-_TRANSLATE = re.compile(r"translate\(\s*(-?[\d.]+)[ ,]*(-?[\d.]+)?\s*\)")
-_SCALE = re.compile(r"scale\(\s*(-?[\d.]+)\s*\)")
 
 
 def _tag(element: ET.Element) -> str:
@@ -285,29 +295,6 @@ def _subpaths(data: str) -> list[list[tuple[Any, ...]]]:
     if current:
         paths.append(current)
     return paths
-
-
-def _transform(value: str | None) -> tuple[float, float, float]:
-    """Parse the translate/scale subset the board renderer emits.
-
-    Args:
-        value: The ``transform`` attribute.
-
-    Returns:
-        ``(dx, dy, scale)``.
-    """
-    if not value:
-        return (0.0, 0.0, 1.0)
-    dx = dy = 0.0
-    scale = 1.0
-    match = _TRANSLATE.search(value)
-    if match:
-        dx = float(match.group(1))
-        dy = float(match.group(2)) if match.group(2) is not None else 0.0
-    match = _SCALE.search(value)
-    if match:
-        scale = float(match.group(1))
-    return (dx, dy, scale)
 
 
 @dataclass(slots=True)
@@ -646,6 +633,8 @@ class PdfExporter(Exporter):
         self.missing_glyphs: dict[str, int] = {}
         self._face_for_char: dict[tuple[str, str], EmbeddedFont | None] = {}
         self.vector_shapes = 0
+        self.note_markers = _note_markers(document)
+        self._lead: list[_Run] = []
         self._new_page()
 
         for block in document.body:
@@ -674,9 +663,8 @@ class PdfExporter(Exporter):
         if context.options.embed_ir:
             sidecar = destination.with_suffix("")
             sidecar = sidecar.with_name(sidecar.name + SIDECAR_SUFFIX)
-            sidecar.write_text(
-                json.dumps(document_to_payload(document), ensure_ascii=False),
-                encoding="utf-8",
+            write_text_atomically(
+                sidecar, json.dumps(document_to_payload(document), ensure_ascii=False)
             )
             artifacts.append(sidecar)
             context.note(
@@ -966,15 +954,30 @@ class PdfExporter(Exporter):
         for index, item in enumerate(node.items, start=1):
             self.context.count("nodes")
             self.context.audit_node_fields(item)
-            marker = f"{index}." if node.kind is ListKind.ORDERED else "\u2022"
             self._place(
-                [_Run(marker + " ", self.faces["roman"], self.body_size)],
+                self._item_marker(node, index),
                 Alignment.LEFT,
                 self.body_size * self.leading,
             )
             self.margin += 12
             self.blocks(item.content)
             self.margin -= 12
+
+    def _item_marker(self, node: ListBlock, index: int) -> list[_Run]:
+        """What stands before a list item: its number, a bullet, or the term it defines.
+
+        Args:
+            node: The list.
+            index: The item's position, from 1.
+
+        Returns:
+            The runs.
+        """
+        item = node.items[index - 1]
+        if node.kind is ListKind.DEFINITION and item.term:
+            return self._runs(item.term, RunProps(font_weight=700))
+        marker = f"{index}." if node.kind is ListKind.ORDERED else "\u2022"
+        return [_Run(marker + " ", self.faces["roman"], self.body_size)]
 
     def _block_code_block(self, node: CodeBlock) -> None:
         face = self.faces.get("mono") or self.faces["roman"]
@@ -997,34 +1000,73 @@ class PdfExporter(Exporter):
 
     def _block_table(self, node: Table) -> None:
         self.context.audit_feature("table_spans", node=node, original="tabela")
-        columns = node.column_count or max((len(row.cells) for row in node.rows), default=1)
+        columns = node.column_count or max(
+            (sum(cell.col_span for cell in row.cells) for row in node.rows), default=1
+        )
         column_width = self.text_width / max(1, columns)
+        gutter = self.body_size * 0.5
+        line_height = self.body_size * self.leading
         for row in node.rows:
             self.context.count("nodes")
             self.context.audit_node_fields(row)
-            self._space(self.body_size * self.leading)
-            for index, cell in enumerate(row.cells):
+            cells: list[tuple[float, list[list[_Run]]]] = []
+            column = 0
+            for cell in row.cells:
                 self.context.count("nodes")
                 self.context.audit_node_fields(cell)
-                from caissa.export.text import inline_plain_text
-
-                text = " ".join(
-                    inline_plain_text(getattr(child, "content", ()), self.document)
-                    for child in cell.content
-                )
-                self._draw_line(
-                    [
-                        _Run(
-                            text[:60],
-                            self.faces["roman"],
-                            self.body_size * 0.9,
-                        )
-                    ],
-                    self.margin + index * column_width,
-                    self.cursor,
-                    0.0,
-                )
+                lines = self._cell_lines(cell.content, cell.col_span * column_width - gutter)
+                cells.append((self.margin + column * column_width, lines))
+                column += cell.col_span
+            # An empty row still takes its line. A row that fits on a page is not
+            # split; a taller one is continued line by line, every column in step.
+            tallest = max([1, *(len(lines) for _, lines in cells)])
+            height = tallest * line_height
+            if self.cursor - height < self.margin and height <= self.height - 2 * self.margin:
+                self._new_page()
+            for index in range(tallest):
+                self._space(line_height)
+                for x, lines in cells:
+                    if index < len(lines):
+                        self._draw_line(lines[index], x, self.cursor, 0.0)
         self._space(self.body_size * 0.6)
+
+    def _cell_lines(self, blocks: Sequence[Block], width: float) -> list[list[_Run]]:
+        """Break the content of a table cell into lines no wider than its column.
+
+        Args:
+            blocks: The cell's blocks.
+            width: The room there is, in points.
+
+        Returns:
+            The lines, top to bottom.
+        """
+        lines: list[list[_Run]] = []
+        for block in blocks:
+            if isinstance(block, (Paragraph, Heading)):
+                self.context.count("nodes")
+                self.context.audit_node_fields(block)
+                props = RunProps(
+                    font_size=Measure.points(self.body_size * 0.9),
+                    font_weight=700 if isinstance(block, Heading) else None,
+                )
+                runs = self._runs(block.content, props)
+                lines.extend(line for line, _ in self._break_lines(runs, width))
+            elif isinstance(block, ListBlock):
+                self.context.count("nodes")
+                for index, item in enumerate(block.items, start=1):
+                    self.context.count("nodes")
+                    self.context.audit_node_fields(item)
+                    marker = self._item_marker(block, index)
+                    lines.extend(line for line, _ in self._break_lines(marker, width))
+                    lines.extend(self._cell_lines(item.content, width))
+            else:
+                self.context.degrade(
+                    unsupported("Esta celula tem um bloco que este escritor so compoe fora dela."),
+                    prop="table_cell.content",
+                    node=block,
+                    original=tag_of(block),
+                )
+        return lines
 
     def _block_figure(self, node: Figure) -> None:
         self.blocks(node.content)
@@ -1039,8 +1081,14 @@ class PdfExporter(Exporter):
         rendered = self.diagrams.svg(node)
         width = min(self.text_width, rendered.width_mm * MM_TO_PT)
         height = width * rendered.aspect
-        if self.cursor - height - self.body_size * 2 < self.margin:
+        stipulation = [
+            _Run(node.stipulation or "", self._face(RunProps(italic=True)), self.body_size * 0.86)
+        ]
+        line_height = self.body_size * self.leading
+        above = len(self._break_lines(stipulation, self.text_width)) * line_height
+        if self.cursor - above - height - self.body_size * 2 < self.margin:
             self._new_page()
+        self._place(stipulation, Alignment.CENTER, line_height)
         self._space(self.body_size * 0.5)
         painter = _SvgPainter(self.stream, self.chess_face)
         left = self.margin + (self.text_width - width) / 2
@@ -1050,9 +1098,11 @@ class PdfExporter(Exporter):
             self.skipped[name] = self.skipped.get(name, 0) + count
         self.context.count("diagrams")
         self.cursor -= height
-        if node.caption or node.number is not None:
-            label = f"Diagrama {node.number}" if node.number is not None else "Diagrama"
-            runs = [_Run(label, self._face(RunProps(font_weight=700)), self.body_size * 0.86)]
+        if node.caption or node.number is not None or node.label:
+            label = node.label or (
+                f"Diagrama {node.number}" if node.number is not None else "Diagrama"
+            )
+            runs = [_Run(label + " ", self._face(RunProps(font_weight=700)), self.body_size * 0.86)]
             runs.extend(
                 self._runs(
                     node.caption or (),
@@ -1060,7 +1110,7 @@ class PdfExporter(Exporter):
                 )
             )
             self._space(self.body_size * 0.8)
-            self._place(runs, Alignment.CENTER, self.body_size * self.leading)
+            self._place(runs, Alignment.CENTER, line_height)
         self._space(self.body_size * 0.6)
 
     def _block_image_block(self, node: ImageBlock) -> None:
@@ -1078,18 +1128,30 @@ class PdfExporter(Exporter):
 
     def _block_footnote(self, node: Footnote) -> None:
         self.context.audit_feature("footnotes", node=node, original="nota de rodape")
-        self._place(
-            self._runs(
-                tuple(
-                    inline
-                    for child in node.content
-                    for inline in getattr(child, "content", ())
-                ),
-                RunProps(font_size=Measure.points(self.body_size * 0.82)),
-            ),
-            Alignment.LEFT,
-            self.body_size * self.leading * 0.9,
-        )
+        full_size = self.body_size
+        self.body_size = full_size * 0.82
+        self._lead = [
+            self._note_marker(node.ref, RunProps()),
+            _Run(" ", self.faces["roman"], self.body_size),
+        ]
+        self.blocks(node.content)
+        self._place((), Alignment.LEFT, self.body_size * self.leading)
+        self.body_size = full_size
+
+    def _note_marker(self, ref: str, props: RunProps) -> _Run:
+        """The raised number that ties a call to its note.
+
+        Args:
+            ref: The key both of them carry.
+            props: The formatting around it.
+
+        Returns:
+            The run.
+        """
+        run = self._make_run(self.note_markers[ref], props)
+        run.size *= 0.7
+        run.rise = run.size * 0.45
+        return run
 
     def _block_endnote(self, node: Endnote) -> None:
         self._block_footnote(node)  # type: ignore[arg-type]
@@ -1207,7 +1269,7 @@ class PdfExporter(Exporter):
         if tag == "nag_symbol":
             return [self._make_run(nag_symbol(node.nag), merged)]
         if tag == "note_ref":
-            return [self._make_run(node.marker or node.ref, merged)]
+            return [self._note_marker(node.ref, merged)]
         if tag == "math_inline":
             self.context.audit_feature("math", node=node, original="LaTeX")
             return [self._make_run(node.latex, merged)]
@@ -1270,25 +1332,39 @@ class PdfExporter(Exporter):
             alignment: How to align each line.
             line_height: Baseline-to-baseline distance in points.
         """
-        words = _split_words(self._by_face(runs))
-        if not words:
-            return
+        lead, self._lead = self._lead, []
+        for line, last in self._break_lines([*lead, *runs], self.text_width):
+            self._emit(line, alignment, line_height, last=last)
+
+    def _break_lines(self, runs: Sequence[_Run], width: float) -> list[tuple[list[_Run], bool]]:
+        """Break runs into lines no wider than ``width``.
+
+        Args:
+            runs: The measured runs.
+            width: The room there is, in points.
+
+        Returns:
+            ``(line, last)`` pairs; ``last`` marks the line that closes a
+            paragraph or stands before a hard break, which is never justified.
+        """
+        lines: list[tuple[list[_Run], bool]] = []
         line: list[_Run] = []
-        width = 0.0
-        for word in words:
+        used = 0.0
+        words = _split_words(self._by_face(runs))
+        for word, advance in itertools.chain.from_iterable(_fitting(item, width) for item in words):
             if word.text == "\n":
-                self._emit(line, alignment, line_height, last=True)
-                line, width = [], 0.0
+                lines.append((line, True))
+                line, used = [], 0.0
                 continue
-            advance = _measure(word)
-            if line and width + advance > self.text_width:
-                self._emit(line, alignment, line_height, last=False)
-                line, width = [], 0.0
+            if line and used + advance > width:
+                lines.append((line, False))
+                line, used = [], 0.0
                 if word.text.strip() == "":
                     continue
             line.append(word)
-            width += advance
-        self._emit(line, alignment, line_height, last=True)
+            used += advance
+        lines.append((line, True))
+        return [(line, last) for line, last in lines if any(run.text.strip() for run in line)]
 
     def _emit(
         self, line: list[_Run], alignment: Alignment, line_height: float, *, last: bool
@@ -1430,6 +1506,30 @@ def _freeze(entries: Sequence[OutlineEntry]) -> list[OutlineEntry]:
     ]
 
 
+def _note_markers(document: Document) -> dict[str, str]:
+    """Give every note the marker its calls and its body both print.
+
+    Notes are numbered in the order they are called, and a note nobody calls
+    comes after them. A marker the author fixed stays, and no number repeats it.
+
+    Args:
+        document: The IR.
+
+    Returns:
+        The marker of each note, by ``ref``.
+    """
+    nodes = [node for _, node in walk(document)]
+    calls = [node for node in nodes if isinstance(node, NoteRef)]
+    notes = [node for node in nodes if isinstance(node, (Footnote, Endnote))]
+    fixed: dict[str, str] = {}
+    for node in (*notes, *calls):
+        if node.marker:
+            fixed.setdefault(node.ref, node.marker)
+    numbers = (str(number) for number in itertools.count(1) if str(number) not in fixed.values())
+    refs = dict.fromkeys(node.ref for node in (*calls, *notes))
+    return {ref: fixed.get(ref) or next(numbers) for ref in refs}
+
+
 def _merge(base: RunProps, extra: RunProps | None) -> RunProps:
     """Overlay run properties.
 
@@ -1474,6 +1574,33 @@ def _split_words(runs: Sequence[_Run]) -> list[_Run]:
                 continue
             words.append(replace(run, text=" " if piece.isspace() else piece))
     return words
+
+
+def _fitting(word: _Run, width: float) -> list[tuple[_Run, float]]:
+    """Break a word that no line can hold, instead of printing it over its neighbour.
+
+    Args:
+        word: One word.
+        width: The widest line there is, in points.
+
+    Returns:
+        ``(piece, advance)`` pairs; the word alone when it fits.
+    """
+    from dataclasses import replace
+
+    advance = _measure(word)
+    if advance <= width or len(word.text) == 1:
+        return [(word, advance)]
+    pieces: list[tuple[_Run, float]] = []
+    text, used = "", 0.0
+    for char in word.text:
+        step = _measure(replace(word, text=char))
+        if text and used + step > width:
+            pieces.append((replace(word, text=text), used))
+            text, used = "", 0.0
+        text += char
+        used += step
+    return [*pieces, (replace(word, text=text), used)]
 
 
 def _measure(run: _Run) -> float:
