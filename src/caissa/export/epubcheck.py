@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,23 +63,29 @@ class EpubCheckResult:
         return self.errors == 0
 
 
-def _candidates() -> list[Path]:
+def _candidates() -> Iterator[Path]:
+    """Where the jar may be, best source first -- and **lazily**.
+
+    This used to build the whole list before the caller looked at the first entry, and the
+    last two sources walk ``%TEMP%`` and the user's home directory recursively: on a machine
+    where the home directory has grown, every ``find_epubcheck_jar()`` took minutes to return
+    the repository copy it had found in its first millisecond (the unit test timed out at
+    120 s in 2026-12-25).  A generator stops at the first file that exists.
+    """
     named = os.environ.get(ENV_JAR)
-    found: list[Path] = []
     if named:
-        found.append(Path(named))
-    found.extend(sorted(_REPO_ROOT.glob("tools/epubcheck-*/epubcheck.jar"), reverse=True))
+        yield Path(named)
+    yield from sorted(_REPO_ROOT.glob("tools/epubcheck-*/epubcheck.jar"), reverse=True)
     local = os.environ.get("LOCALAPPDATA")
     if local:
-        found.extend(sorted(Path(local).glob("Caissa/epubcheck-*/epubcheck.jar"), reverse=True))
+        yield from sorted(Path(local).glob("Caissa/epubcheck-*/epubcheck.jar"), reverse=True)
     for root in (Path(os.environ.get("TEMP", "/tmp")), Path.home()):  # noqa: S108 - where the F8 work unpacked it
         if not root.exists():
             continue
         try:
-            found.extend(root.glob("**/epubcheck*/epubcheck.jar"))
+            yield from root.glob("**/epubcheck*/epubcheck.jar")
         except OSError:
             continue
-    return found
 
 
 def find_epubcheck_jar() -> Path | None:
