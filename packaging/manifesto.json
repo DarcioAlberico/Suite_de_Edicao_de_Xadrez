@@ -1,12 +1,13 @@
 {
   "esquema": 1,
-  "gerado_em": "2026-09-09",
+  "gerado_em": "2026-12-25",
   "comentario": [
     "O que NAO viaja dentro do bundle e o usuario recebe depois, com verificacao SHA-256.",
     "Ver docs/SPEC.md 12 (instalador abaixo de 150 MB) e LICENSING.md (por que dois lexicos",
     "estao aqui em vez de dentro do .exe).",
-    "Cada 'sha256' e 'bytes' saiu de um arquivo em disco nesta maquina em 2026-09-09;",
-    "tests/integration/test_packaging.py reconfere contra o tronco quando ele esta presente."
+    "Cada 'sha256' e 'bytes' saiu de um arquivo em disco nesta maquina em 2026-12-25;",
+    "tests/integration/test_packaging.py reconfere contra o tronco quando ele esta presente.",
+    "Regravado em 2026-12-25: o classificador de pecas do tronco foi retreinado (8.786.968 bytes) e o hash de 09/09 envelheceu."
   ],
   "base_url": null,
   "base_url_nota": "Nao ha servidor de distribuicao publicado. Enquanto 'base_url' for null o unico caminho e a instalacao offline (--de-pasta), e o assistente diz isso em vez de tentar a rede.",
@@ -16,8 +17,8 @@
       "titulo": "Classificador de casas (pecas)",
       "destino": "models/piece_classifier.pt",
       "origem_no_tronco": "models/piece_classifier.pt",
-      "sha256": "a907f61086da609f8f64f761a19bb73f9b935390a902869bd73b434e86321995",
-      "bytes": 8786520,
+      "sha256": "fccd0097537319a228ca48112967cd2698af76af61116b7b7ec32d42a1de10fd",
+      "bytes": 8786968,
       "obrigatorio": true,
       "consentimento": false,
       "licenca": "propria",
