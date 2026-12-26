@@ -29,6 +29,7 @@ __all__ = [
     "is_square_name",
     "square_index",
     "square_name",
+    "squares_of_path",
 ]
 
 #: Algebraic square names, ``a1`` first, indexed the way FEN ranks are read.
@@ -92,11 +93,40 @@ def square_name(index: int) -> str:
     return SQUARE_NAMES[index]
 
 
+def squares_of_path(path: tuple[float, float, float, float]) -> tuple[str, str]:
+    """The squares the two ends of a stroke are in, looking from each end into the stroke.
+
+    An end on an edge or a corner belongs to two or four squares; the one the stroke goes
+    through is the one meant. A stroke shorter than a square would name the same square twice,
+    and there the far end names the square it points into.
+
+    Args:
+        path: ``(x0, y0, x1, y1)`` as in :attr:`Mark.path`.
+
+    Returns:
+        The names of the first and the last square.
+    """
+    x0, y0, x1, y1 = path
+    nudge_x = 0.01 * ((x1 > x0) - (x1 < x0))
+    nudge_y = 0.01 * ((y1 > y0) - (y1 < y0))
+
+    def name(x: float, y: float) -> str:
+        column, row = min(7, max(0, int(x))), min(7, max(0, int(y)))
+        return f"{'abcdefgh'[column]}{8 - row}"
+
+    first = name(x0 + nudge_x, y0 + nudge_y)
+    last = name(x1 - nudge_x, y1 - nudge_y)
+    return first, last if last != first else name(x1 + nudge_x, y1 + nudge_y)
+
+
 class MarkKind(StrEnum):
     """What a mark draws.
 
     ``ARROW`` needs exactly two squares; ``SQUARE``, ``CIRCLE``, ``CROSS`` and
     ``DOT`` need at least one; ``LABEL`` needs exactly one and a ``text``.
+    ``LINE`` and ``FRAME`` are the rule and the rectangle a book prints across
+    the board, and need a ``path``: they run along square edges as often as
+    through centres, so squares alone cannot say where they are.
     :func:`caissa.core.model.validate.validate` enforces the arity.
     """
 
@@ -106,6 +136,8 @@ class MarkKind(StrEnum):
     CROSS = "cross"
     DOT = "dot"
     LABEL = "label"
+    LINE = "line"
+    FRAME = "frame"
 
 
 class MarkLineStyle(StrEnum):
@@ -137,6 +169,10 @@ class Mark:
             put above or below a highlight deliberately.
         filled: Whether ``CIRCLE``, ``SQUARE`` and ``DOT`` are painted solid rather
             than outlined. A book's hollow dot is a ``DOT`` that is not filled.
+        path: Where a printed stroke really runs, as ``(x0, y0, x1, y1)`` in squares
+            from the a8 corner: ``(0.5, 0.5)`` is the centre of a8 and ``(8, 8)`` the
+            corner of h1. An ``ARROW`` with a path is drawn along it, straight, instead
+            of from centre to centre; ``squares`` still names the squares of its ends.
     """
 
     kind: MarkKind
@@ -148,6 +184,7 @@ class Mark:
     text: str | None = None
     layer: int = 0
     filled: bool = False
+    path: tuple[float, ...] = ()
 
     @property
     def origin(self) -> str | None:

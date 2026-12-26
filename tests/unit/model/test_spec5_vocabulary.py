@@ -368,6 +368,7 @@ INTERNAL_NAMES = frozenset(
         "iter_move_nodes",
         "SQUARE_NAMES",
         "is_square_name",
+        "squares_of_path",
         "square_index",
         "square_name",
     }

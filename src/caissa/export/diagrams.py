@@ -83,6 +83,13 @@ _SYMBOL_OF_LABEL: Mapping[str, bsvg.SymbolShape] = {
     "☆": "star-outline",
 }
 
+# The strokes a book prints across the board, which carry their exact path.
+_STROKE_OF_KIND: Mapping[MarkKind, bsvg.StrokeShape] = {
+    MarkKind.ARROW: "arrow",
+    MarkKind.LINE: "line",
+    MarkKind.FRAME: "frame",
+}
+
 # Marks the IR can express that the canonical renderer has no primitive for. The value
 # is what stands in, and the reason, both shown to the user.
 _MARK_FALLBACK: Mapping[MarkKind, tuple[str, str]] = {
@@ -90,6 +97,14 @@ _MARK_FALLBACK: Mapping[MarkKind, tuple[str, str]] = {
         "destaque",
         "O renderizador nao escreve rotulos sobre casas; a casa foi apenas destacada e o "
         "texto entrou na descricao alternativa.",
+    ),
+    MarkKind.LINE: (
+        "circulo",
+        "A reta veio sem o caminho dela; as casas que ela nomeia receberam um circulo.",
+    ),
+    MarkKind.FRAME: (
+        "circulo",
+        "A moldura veio sem o caminho dela; as casas que ela nomeia receberam um circulo.",
     ),
 }
 
@@ -713,14 +728,15 @@ class DiagramRenderer:
         for mark in sorted(marks, key=lambda m: m.layer):
             colour = _hex(mark.color)
             opacity = 1.0 if mark.opacity is None else float(mark.opacity)
-            if mark.kind is MarkKind.ARROW:
+            if mark.path and mark.kind in _STROKE_OF_KIND:
+                yield _stroke_of(mark, colour, opacity)
+            elif mark.kind is MarkKind.ARROW:
                 origin, target = mark.origin, mark.target
                 if origin and target:
                     yield bsvg.Arrow(
                         source=origin, target=target, colour=colour, opacity=opacity
                     )
-                continue
-            if mark.kind is MarkKind.SQUARE:
+            elif mark.kind is MarkKind.SQUARE:
                 for square in mark.squares:
                     yield bsvg.SquareHighlight(
                         square=square,
@@ -728,31 +744,33 @@ class DiagramRenderer:
                         opacity=opacity,
                         style="fill" if mark.filled else "outline",
                     )
-                continue
-            if mark.kind is MarkKind.CIRCLE:
+            elif mark.kind is MarkKind.CIRCLE:
                 for square in mark.squares:
                     yield bsvg.CircleMark(square=square, colour=colour)
-                continue
-            symbol = _symbol_of(mark)
-            if symbol is not None:
+            elif (symbol := _symbol_of(mark)) is not None:
                 for square in mark.squares:
                     yield bsvg.SymbolMark(square=square, shape=symbol, colour=colour)
-                continue
+            else:
+                yield from self._stand_in(node, mark, colour, opacity)
 
-            replacement, detail = _MARK_FALLBACK[mark.kind]
-            self._context.recorder.substituted(
-                prop="mark",
-                node=node,
-                path=self._context.path,
-                original=mark.kind.value,
-                replacement=replacement,
-                detail=detail,
-            )
-            for square in mark.squares:
-                if mark.kind is MarkKind.LABEL:
-                    yield bsvg.SquareHighlight(square=square, colour=colour, opacity=opacity)
-                else:
-                    yield bsvg.CircleMark(square=square, colour=colour)
+    def _stand_in(
+        self, node: Diagram | InlineDiagram, mark: Mark, colour: str | None, opacity: float
+    ) -> Iterable[bsvg.Mark]:
+        """What replaces a mark the renderer has no shape for, recorded as a degradation."""
+        replacement, detail = _MARK_FALLBACK[mark.kind]
+        self._context.recorder.substituted(
+            prop="mark",
+            node=node,
+            path=self._context.path,
+            original=mark.kind.value,
+            replacement=replacement,
+            detail=detail,
+        )
+        for square in mark.squares:
+            if mark.kind is MarkKind.LABEL:
+                yield bsvg.SquareHighlight(square=square, colour=colour, opacity=opacity)
+            else:
+                yield bsvg.CircleMark(square=square, colour=colour)
 
     # -- font embedding ----------------------------------------------------
 
@@ -777,6 +795,14 @@ class DiagramRenderer:
             chars = {spec.artwork_char(piece) for piece in "KQRBNPkqrbnp"}
             wanted[family] = {char for char in chars if char}
         return wanted
+
+
+def _stroke_of(mark: Mark, colour: str | None, opacity: float) -> bsvg.StrokeMark:
+    """A mark with a path as the stroke the renderer draws along it."""
+    x0, y0, x1, y1 = mark.path
+    return bsvg.StrokeMark(
+        shape=_STROKE_OF_KIND[mark.kind], path=(x0, y0, x1, y1), colour=colour, opacity=opacity
+    )
 
 
 def _symbol_of(mark: Mark) -> bsvg.SymbolShape | None:
@@ -813,6 +839,8 @@ def _mark_key(marks: Sequence[bsvg.Mark]) -> tuple[object, ...]:
             key.append(("c", mark.square, mark.colour))
         elif isinstance(mark, bsvg.SymbolMark):
             key.append(("s", mark.square, mark.shape, mark.colour))
+        elif isinstance(mark, bsvg.StrokeMark):
+            key.append(("t", mark.shape, mark.path, mark.colour, mark.opacity))
     return tuple(key)
 
 

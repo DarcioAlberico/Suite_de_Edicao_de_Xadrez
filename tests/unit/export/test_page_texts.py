@@ -237,6 +237,41 @@ def test_a_mark_on_a_square_that_is_not_one_is_refused() -> None:
         )
 
 
+def test_the_strokes_a_person_annotated_go_with_their_exact_path() -> None:
+    strokes = [
+        {"kind": "seta", "from": [5.0, 4.0], "to": [7.0, 2.0]},
+        {"kind": "moldura", "from": [3.0, 0.0], "to": [8.0, 5.0]},
+        {"kind": "espiral", "from": [0.0, 0.0], "to": [1.0, 1.0]},
+    ]
+    marked = {**MARK, "marks": {"d4": "x"}, "strokes": strokes}
+    applied = apply_page_texts(_imported(_diagram(0)), [_page(0, marked)])
+    (diagram,) = [b for b in applied.imported.document.body if isinstance(b, Diagram)]
+    assert [(m.kind, m.squares, m.path) for m in diagram.marks] == [
+        (MarkKind.ARROW, ("f5", "g6"), (5.0, 4.0, 7.0, 2.0)),
+        (MarkKind.FRAME, ("d8", "h4"), (3.0, 0.0, 8.0, 5.0)),
+        (MarkKind.CROSS, ("d4",), ()),
+    ]
+    assert applied.notes == (
+        "página 1: marca(s) do caderno que a suíte não conhece, deixada(s) de fora: espiral",
+    )
+
+
+@pytest.mark.parametrize(
+    "strokes",
+    [
+        "seta",
+        [{"kind": "seta", "from": [0, 0]}],
+        [{"kind": "seta", "from": [0, 0], "to": [9, 1]}],
+        [{"kind": "seta", "from": [0, 0, 0], "to": [1, 1]}],
+    ],
+)
+def test_a_stroke_that_does_not_read_is_refused(strokes: object) -> None:
+    with pytest.raises(ValueError, match="traco"):
+        PageText.from_dict(
+            {"format": 1, "page_index": 0, "paragraphs": [{**MARK, "strokes": strokes}]}
+        )
+
+
 @pytest.fixture
 def book(tmp_path: Path) -> Path:
     spec = PageSpec()

@@ -606,6 +606,18 @@ def test_marks_inside_a_move_node_are_validated():
     assert "marca.casa-invalida" in codes(doc)
 
 
+@pytest.mark.parametrize("path", [(), (1.0, 2.0), (0.0, 0.0, 9.0, 1.0)])
+def test_a_printed_rule_needs_a_path_on_the_board(path):
+    rule = Mark(kind=MarkKind.LINE, squares=("a8", "h1"), path=path)
+    good = Mark(kind=MarkKind.LINE, squares=("a8", "h1"), path=(0.5, 0.5, 7.5, 7.5))
+    assert "marca.caminho-invalido" in codes(
+        document(Diagram(fen=STARTING_FEN, alt_text="x", marks=(rule,)))
+    )
+    assert "marca.caminho-invalido" not in codes(
+        document(Diagram(fen=STARTING_FEN, alt_text="x", marks=(good,)))
+    )
+
+
 def test_a_diagram_deep_inside_a_figure_is_still_validated():
     doc = document(
         Figure(content=(Diagram(fen="lixo", alt_text="x"),), caption=(Text(content="c"),)),
