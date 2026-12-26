@@ -1052,6 +1052,9 @@ def _decoration_css(props: RunProps, twips: list[str] | None = None) -> dict[str
         # the rendering and the strike keeps its own value beside it.
         css.setdefault("text-decoration-color", _color_css(props.strikethrough_color))
         css["--caissa-strike-color"] = _color_css(props.strikethrough_color)
+        if props.underline_color is not None:
+            # With both, the shared property no longer says whose colour it is.
+            css["--caissa-underline-color"] = _color_css(props.underline_color)
         ink = _ink_custom_property(props.strikethrough_color)
         if ink:
             css["--caissa-ink-strike"] = ink
@@ -1240,8 +1243,9 @@ def css_to_run_props(declarations: Mapping[str, str]) -> RunProps:
         changes["strikethrough_color"] = _css_color(value)
     if (value := get("--caissa-ink-underline")) is not None:
         changes["underline_color"] = _parse_ink(value)
-    elif (value := get("text-decoration-color")) is not None and not get(
-        "--caissa-strike-color"
+    elif (value := get("--caissa-underline-color")) is not None or (
+        (value := get("text-decoration-color")) is not None
+        and not get("--caissa-strike-color")
     ):
         changes["underline_color"] = _css_color(value)
     if (value := get("text-decoration-thickness")) is not None and get(
@@ -2405,7 +2409,17 @@ class XhtmlBuilder:
                     declarations["text-align"] = _ALIGN_CSS[column.alignment]
                     declarations["--caissa-align"] = column.alignment.value
                 name = self.paragraphs.intern(declarations)
-                cols.append(f'<col{self._attrs({"class": name})}/>')
+                # CSS has no twip: the class carries the same length in points, and the
+                # attribute the unit it was authored in, as the table's own width does.
+                authored = {
+                    key: _measure_attribute(length)
+                    for key, length in (
+                        ("data-width", column.width),
+                        ("data-min-width", column.min_width),
+                    )
+                    if length is not None and length.unit is LengthUnit.TWIP
+                }
+                cols.append(f'<col{self._attrs({"class": name, **authored})}/>')
             columns = f"<colgroup>{''.join(cols)}</colgroup>"
 
         header_rows = node.rows[: node.header_row_count]
@@ -2449,7 +2463,7 @@ class XhtmlBuilder:
                     _table_decoration(node), _table_decoration(node)
                 ),
                 "data-alignment": node.alignment.value if node.alignment else None,
-                "data-width": _measure_css(node.width) if node.width else None,
+                "data-width": _measure_attribute(node.width),
                 "data-summary": node.summary,
             }
         )
@@ -5084,8 +5098,10 @@ class _Reader:
                     align = declarations.get("--caissa-align")
                     columns.append(
                         TableColumn(
-                            width=_css_measure(declarations.get("width", "")),
-                            min_width=_css_measure(declarations.get("min-width", "")),
+                            width=_measure_from_attribute(col.get("data-width"))
+                            or _css_measure(declarations.get("width", "")),
+                            min_width=_measure_from_attribute(col.get("data-min-width"))
+                            or _css_measure(declarations.get("min-width", "")),
                             alignment=Alignment(align) if align else None,
                         )
                     )
@@ -5109,7 +5125,7 @@ class _Reader:
             repeat_header=element.get("data-repeat-header") != "0",
             borders=decoration.borders,
             cell_padding=decoration.padding,
-            width=_css_measure(width) if width else None,
+            width=_measure_from_attribute(width),
             alignment=Alignment(alignment) if alignment else None,
             caption=caption,
             caption_above=element.get("data-caption-above") == "1",

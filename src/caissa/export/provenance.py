@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from caissa.core.atomic import write_text_atomically
-from caissa.core.model import Diagram, Document, GameScore
+from caissa.core.model import Diagram, Document, GameScore, Rect
 
 __all__ = [
     "SIDECAR_SUFFIX",
@@ -85,7 +85,7 @@ def _provenance_dict(provenance: Any) -> dict[str, Any] | None:
     return {
         "kind": str(getattr(provenance, "kind", "") or ""),
         "page_index": getattr(provenance, "page_index", None),
-        "rect": list(provenance.rect) if getattr(provenance, "rect", None) else None,
+        "rect": _corners(getattr(provenance, "rect", None)),
         "engine": getattr(provenance, "engine", None),
         "engine_version": getattr(provenance, "engine_version", None),
         "model_hash": getattr(provenance, "model_hash", None),
@@ -94,6 +94,11 @@ def _provenance_dict(provenance: Any) -> dict[str, Any] | None:
         "verified_by_human": bool(getattr(provenance, "verified_by_human", False)),
         "note": getattr(provenance, "note", None),
     }
+
+
+def _corners(rect: Rect | None) -> list[float] | None:
+    """``[x0, y0, x1, y1]``, the way the PGN's records and the decisions write a rectangle."""
+    return None if rect is None else [rect.x, rect.y, rect.right, rect.bottom]
 
 
 def records_for(document: Document) -> list[dict[str, Any]]:
@@ -112,7 +117,7 @@ def records_for(document: Document) -> list[dict[str, Any]]:
                 "key": f"p{page if page is not None else '?'}:d{ordinal}",
                 "id": str(block.id),
                 "page_index": page,
-                "rect": list(source.rect) if source is not None and source.rect is not None else None,
+                "rect": _corners(source.rect) if source is not None else None,
                 "image_hash": source.image_hash if source is not None else None,
                 "content_hash": source.content_hash if source is not None else None,
                 "dpi": source.dpi if source is not None else None,
