@@ -59,6 +59,7 @@ __all__ = [
     "Mark",
     "SideToMove",
     "SquareHighlight",
+    "StrokeMark",
     "SymbolMark",
     "THEMES",
     "board_from_fen",
@@ -628,6 +629,25 @@ class SymbolMark(Mark):
     square: str
     shape: SymbolShape
     colour: str | None = None
+
+
+StrokeShape = Literal["arrow", "line", "frame"]
+
+
+@dataclass(frozen=True)
+class StrokeMark(Mark):
+    """An arrow, a rule or a rectangle printed across the board, exactly where the book has it.
+
+    ``path`` is ``(x0, y0, x1, y1)`` in squares from the a8 corner.  Not :class:`Arrow`, the
+    analysis arrow, which goes from centre to centre in the theme's mark colour: a book's
+    strokes start and end on square edges and corners too, and are thin ink.  Drawn under the
+    pieces, with only the arrowhead back on top, as :data:`MARK_PAINT_ORDER` has it.
+    """
+
+    shape: StrokeShape
+    path: tuple[float, float, float, float]
+    colour: str | None = None
+    opacity: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -1379,6 +1399,8 @@ def render_svg(
             _draw_circle(canvas, mark, lay, theme, flip)
         elif isinstance(mark, SymbolMark):
             _draw_symbol(canvas, mark, lay, theme, flip)
+        elif isinstance(mark, StrokeMark):
+            _draw_stroke(canvas, mark, lay, theme, flip)
         elif isinstance(mark, Arrow):
             _draw_arrow(canvas, mark, lay, theme, flip, occupied)
 
@@ -1395,6 +1417,8 @@ def render_svg(
     for mark in marks:
         if isinstance(mark, Arrow):
             _draw_arrow_head(canvas, mark, lay, theme, flip, square_fill, occupied)
+        elif isinstance(mark, StrokeMark) and mark.shape == "arrow":
+            _draw_stroke_head(canvas, mark, lay, theme, flip)
 
     # --- inside coordinates, in a corner no piece stands in ---------------
     if lay.coordinates is CoordinateStyle.INSIDE:
@@ -2118,6 +2142,69 @@ def _draw_symbol(
         canvas.path(
             d, stroke=ink, stroke_width=max(MIN_RULE_MM, sq * _SYMBOL_STROKE), linecap="round"
         )
+
+
+_STROKE_WIDTH = 0.06
+_STROKE_HEAD_LENGTH = 0.3
+_STROKE_HEAD_WIDTH = 0.3
+"""A printed stroke's weight and head, as fractions of a square: the trunk's proportions."""
+_STROKE_HALO = 2.4
+"""How much wider than the stroke the paper round it is, so it reads across the hatching."""
+
+
+def _stroke_ends(
+    mark: StrokeMark, lay: _Layout, flip: bool
+) -> tuple[float, float, float, float]:
+    """The stroke's two ends in millimetres, turned with the board."""
+    x0, y0, x1, y1 = (8.0 - value if flip else value for value in mark.path)
+    sq = lay.square
+    return (
+        lay.board_x + x0 * sq, lay.board_y + y0 * sq,
+        lay.board_x + x1 * sq, lay.board_y + y1 * sq,
+    )
+
+
+def _draw_stroke(
+    canvas: _Canvas, mark: StrokeMark, lay: _Layout, theme: BoardTheme, flip: bool
+) -> None:
+    """The whole stroke under the pieces: paper first, ink over it. See :class:`StrokeMark`."""
+    x0, y0, x1, y1 = _stroke_ends(mark, lay, flip)
+    sq = lay.square
+    ink = mark.colour or theme.piece_ink
+    width = max(MIN_RULE_MM, sq * _STROKE_WIDTH)
+    if mark.shape == "arrow":
+        d = _arrow_path(
+            x0, y0, x1, y1,
+            shaft=width, head_len=sq * _STROKE_HEAD_LENGTH, head_w=sq * _STROKE_HEAD_WIDTH,
+        )
+        if d:
+            canvas.path(d, fill=theme.page, stroke=theme.page,
+                        stroke_width=width * (_STROKE_HALO - 1.0), linejoin="round")
+            canvas.path(d, fill=ink, opacity=mark.opacity, linejoin="miter")
+        return
+    if mark.shape == "frame":
+        d = _polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    else:
+        d = f"M{_n(x0)} {_n(y0)}L{_n(x1)} {_n(y1)}"
+    canvas.path(d, stroke=theme.page, stroke_width=width * _STROKE_HALO, linejoin="miter")
+    canvas.path(d, stroke=ink, stroke_width=width, opacity=mark.opacity, linejoin="miter")
+
+
+def _draw_stroke_head(
+    canvas: _Canvas, mark: StrokeMark, lay: _Layout, theme: BoardTheme, flip: bool
+) -> None:
+    """The arrowhead again, over the pieces, keylined in the paper so it reads on a black one."""
+    sq = lay.square
+    head = _arrow_head_path(
+        *_stroke_ends(mark, lay, flip),
+        shaft=max(MIN_RULE_MM, sq * _STROKE_WIDTH),
+        head_len=sq * _STROKE_HEAD_LENGTH, head_w=sq * _STROKE_HEAD_WIDTH,
+    )
+    if not head:
+        return
+    canvas.path(head, fill=theme.page, stroke=theme.page,
+                stroke_width=max(MIN_RULE_MM * 0.5, sq * MARK_HEAD_KEYLINE), linejoin="miter")
+    canvas.path(head, fill=mark.colour or theme.piece_ink, opacity=mark.opacity, linejoin="miter")
 
 
 def _arrow_paths(

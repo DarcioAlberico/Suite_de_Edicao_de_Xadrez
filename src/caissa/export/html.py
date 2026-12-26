@@ -3688,6 +3688,8 @@ def _marks_data(marks: Sequence[Any]) -> str:
                         else ""
                     ),
                     _ink_custom_property(mark.color) or "" if mark.color else "",
+                    # Only a printed stroke has a path: every other mark keeps its ten fields.
+                    *(["+".join(repr(float(value)) for value in mark.path)] if mark.path else []),
                 ]
             )
         )
@@ -3710,10 +3712,10 @@ def _parse_marks(text: str) -> tuple[Any, ...]:
         if not part:
             continue
         fields = part.split(",")
-        while len(fields) < 10:
+        while len(fields) < 11:
             fields.append("")
-        kind, squares, colour, line_style, opacity, label, layer, filled, width, ink = (
-            fields[:10]
+        kind, squares, colour, line_style, opacity, label, layer, filled, width, ink, path = (
+            fields[:11]
         )
         marks.append(
             Mark(
@@ -3730,6 +3732,7 @@ def _parse_marks(text: str) -> tuple[Any, ...]:
                 text=(label.replace("&#44;", ",").replace("&#59;", ";") or None),
                 layer=int(layer) if layer else 0,
                 filled=filled == "1",
+                path=tuple(float(value) for value in path.split("+") if value),
             )
         )
     return tuple(marks)

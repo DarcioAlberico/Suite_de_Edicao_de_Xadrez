@@ -94,6 +94,7 @@ from caissa.core.model import (
     document_to_payload,
     tag_of,
 )
+from caissa.core.model.marks import squares_of_path
 from caissa.export.base import (
     ExportContext,
     Exporter,
@@ -577,7 +578,8 @@ class LatexExporter(Exporter):
         ``chessboard`` has no star, dot or cross of its own, so a printed symbol
         (:class:`~caissa.typeset.board_svg.SymbolMark`) goes in as the ring it does draw,
         and the degradation report says so -- the same move the SVG path made before it
-        learned the symbols.
+        learned the symbols. A printed stroke has no exact counterpart either: the arrow goes
+        from square to square, and the rule and the frame stay out, each with its warning.
         """
         marks: list[bsvg.Mark] = []
         for mark in self._diagrams._marks_for(node):
@@ -594,6 +596,26 @@ class LatexExporter(Exporter):
                     ),
                 )
                 marks.append(bsvg.CircleMark(square=mark.square, colour=mark.colour))
+            elif isinstance(mark, bsvg.StrokeMark):
+                if mark.shape != "arrow":
+                    self._context.recorder.unsupported(
+                        prop="mark",
+                        node=node,
+                        path=self._context.path,
+                        original=mark.shape,
+                        detail="A reta e a moldura impressas ficaram de fora do LaTeX.",
+                    )
+                    continue
+                origin, target = squares_of_path(mark.path)
+                self._context.recorder.substituted(
+                    prop="mark",
+                    node=node,
+                    path=self._context.path,
+                    original="seta impressa",
+                    replacement="seta de casa a casa",
+                    detail="O chessboard do LaTeX so desenha setas de centro a centro de casa.",
+                )
+                marks.append(bsvg.Arrow(source=origin, target=target, colour=mark.colour))
             else:
                 marks.append(mark)
         return tuple(marks)

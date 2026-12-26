@@ -77,6 +77,8 @@ _MAX_NAG = 255
 _MIN_FONT_WEIGHT = 1
 _MAX_FONT_WEIGHT = 1000
 _ARROW_SQUARES = 2
+_PATH_NUMBERS = 4
+_BOARD_SIDE = 8.0
 _CORNER_VALUES = 8
 
 
@@ -703,6 +705,21 @@ def _check_marks(marks: tuple[Mark, ...], node: IRNode, where: str) -> list[Vali
                     Severity.ERROR,
                     "marca.aridade",
                     f"marca {mark.kind.value!r} exige ao menos 1 casa.",
+                    where,
+                    node,
+                )
+            )
+        needs_path = mark.kind in (MarkKind.LINE, MarkKind.FRAME)
+        if (mark.path or needs_path) and not (
+            len(mark.path) == _PATH_NUMBERS
+            and all(0.0 <= value <= _BOARD_SIDE for value in mark.path)
+        ):
+            issues.append(
+                _issue(
+                    Severity.ERROR,
+                    "marca.caminho-invalido",
+                    f"caminho de marca {mark.kind.value!r} exige 4 numeros entre 0 e 8; "
+                    f"recebido {mark.path!r}.",
                     where,
                     node,
                 )

@@ -17,7 +17,7 @@ Two generators live here.
 from __future__ import annotations
 
 import random
-from dataclasses import MISSING, fields, is_dataclass
+from dataclasses import MISSING, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, get_origin
@@ -455,26 +455,45 @@ class NodeFactory:
     def marks(self, count: int = 3) -> tuple[Mark, ...]:
         result: list[Mark] = []
         for _ in range(self.random.randrange(count + 1)):
-            kind = self.random.choice(list(MarkKind))
+            kind = self.random.choice(
+                [k for k in MarkKind if k not in (MarkKind.LINE, MarkKind.FRAME)]
+            )
             squares = (
                 tuple(self.random.sample(SQUARES, 2))
                 if kind is MarkKind.ARROW
                 else (self.random.choice(SQUARES),)
             )
-            result.append(
-                Mark(
-                    kind=kind,
-                    squares=squares,
-                    color=self.color(),
-                    line_style=self.random.choice(list(MarkLineStyle)),
-                    width=self.measure() if self.maybe(0.3) else None,
-                    opacity=round(self.random.random(), 3),
-                    text=self.word() if kind is MarkKind.LABEL else None,
-                    layer=self.random.randrange(-2, 3),
-                    filled=self.maybe(),
-                )
+            mark = Mark(
+                kind=kind,
+                squares=squares,
+                color=self.color(),
+                line_style=self.random.choice(list(MarkLineStyle)),
+                width=self.measure() if self.maybe(0.3) else None,
+                opacity=round(self.random.random(), 3),
+                text=self.word() if kind is MarkKind.LABEL else None,
+                layer=self.random.randrange(-2, 3),
+                filled=self.maybe(),
             )
+            result.append(self._as_stroke(mark))
         return tuple(result)
+
+    @staticmethod
+    def _as_stroke(mark: Mark) -> Mark:
+        """Some marks as printed strokes, with a path, out of numbers the mark already drew.
+
+        No draw of its own: one more would shift every document the fixed seeds have made so
+        far, and the gates of the exporters are measured on those.
+        """
+        number = round((mark.opacity or 0.0) * 1000)
+        kind = {
+            MarkKind.ARROW: MarkKind.ARROW,
+            MarkKind.SQUARE: MarkKind.LINE,
+            MarkKind.CIRCLE: MarkKind.FRAME,
+        }.get(mark.kind)
+        if kind is None or number % 3:
+            return mark
+        path = tuple((number // step) % 17 / 2 for step in (1, 3, 7, 13))
+        return replace(mark, kind=kind, path=path)
 
     # -- inlines -----------------------------------------------------------
 

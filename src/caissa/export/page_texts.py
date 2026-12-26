@@ -24,7 +24,8 @@ to the pages it covers.
 * The **marks printed on a diagram** (the trunk's ``marks``: star, X, ring, dot, cross, read
   from the crop by two readers that agreed) go onto the diagram the mark took, as IR
   :class:`Mark` s -- see :data:`_MARK_OF_NOTEBOOK`.  The import's reading has no such marks, so
-  nothing of it is lost.
+  nothing of it is lost.  Its ``strokes`` -- the arrows, rules and frames a person annotated --
+  go with them, with the exact path the book has.
 * The new blocks take the place of the page's first block, or follow the previous page's last
   one when the import had nothing on the page.
 
@@ -69,7 +70,7 @@ from caissa.core.model import (
     inline_children,
     plain_text,
 )
-from caissa.core.model.marks import is_square_name
+from caissa.core.model.marks import is_square_name, squares_of_path
 from caissa.ingest.pdf import ImportResult
 
 __all__ = [
@@ -80,6 +81,7 @@ __all__ = [
     "TextRun",
     "apply_page_texts",
     "ir_marks",
+    "ir_strokes",
     "page_text_of",
     "page_texts_from",
     "page_texts_of",
@@ -115,6 +117,18 @@ the analysis ring round the whole square, and the printed one is under half of i
 :mod:`caissa.export.diagrams` draws all six as the book's symbols (``bsvg.SymbolMark``).  A mark
 the trunk names and this table does not is left out, with a note, rather than drawn as
 something else."""
+
+_STROKE_OF_NOTEBOOK: Final[dict[str, MarkKind]] = {
+    "seta": MarkKind.ARROW,
+    "reta": MarkKind.LINE,
+    "moldura": MarkKind.FRAME,
+}
+"""The trunk's strokes (its ``TIPOS_DE_TRACO``) as IR marks, each with its exact path."""
+
+_BOARD_SIDE: Final = 8.0
+
+Stroke = tuple[str, float, float, float, float]
+"""``(trunk stroke, x0, y0, x1, y1)``, in squares from the a8 corner."""
 
 _JOINED: Final = "continua até a página"
 """What the importer writes in ``provenance.note`` of a paragraph joined across pages."""
@@ -153,6 +167,8 @@ class TextParagraph:
     """For a diagram mark: the placement the trunk read, or ``""``.  Informative only."""
     marks: tuple[tuple[str, str], ...] = ()
     """For a diagram mark: ``(square, trunk mark)`` pairs, sorted by square."""
+    strokes: tuple[Stroke, ...] = ()
+    """For a diagram mark: the arrows, rules and frames a person annotated on it."""
 
     @property
     def is_diagram(self) -> bool:
@@ -198,6 +214,7 @@ class PageText:
                     alignment=str(item.get("alignment", "")),
                     fen=str(item.get("fen", "")),
                     marks=_marks_from(item.get("marks")),
+                    strokes=_strokes_from(item.get("strokes")),
                 )
             )
         return cls(
@@ -220,6 +237,41 @@ def _marks_from(value: object) -> tuple[tuple[str, str], ...]:
             raise ValueError(f"marca de diagrama inválida: {square!r}: {kind!r}")
         pairs.append((square, kind))
     return tuple(sorted(pairs))
+
+
+def _strokes_from(value: object) -> tuple[Stroke, ...]:
+    """``[{"kind": "seta", "from": [x, y], "to": [x, y]}]``; absent is none, a bad one refuses."""
+    if value is None:
+        return ()
+    if not isinstance(value, Sequence) or isinstance(value, str):
+        raise ValueError(f"tracos do diagrama ilegiveis: {value!r}")
+    strokes: list[Stroke] = []
+    for item in value:
+        try:
+            kind = item["kind"]
+            (x0, y0), (x1, y1) = item["from"], item["to"]
+            numbers = (float(x0), float(y0), float(x1), float(y1))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"traco de diagrama invalido: {item!r}") from error
+        if not isinstance(kind, str) or not all(0.0 <= number <= _BOARD_SIDE for number in numbers):
+            raise ValueError(f"traco de diagrama invalido: {item!r}")
+        strokes.append((kind, *numbers))
+    return tuple(strokes)
+
+
+def ir_strokes(strokes: Iterable[Stroke]) -> tuple[tuple[Mark, ...], tuple[str, ...]]:
+    """The trunk's strokes as IR marks; and the kinds this suite does not know."""
+    marks: list[Mark] = []
+    unknown: list[str] = []
+    for name, *numbers in strokes:
+        kind = _STROKE_OF_NOTEBOOK.get(name)
+        if kind is None:
+            unknown.append(name)
+            continue
+        x0, y0, x1, y1 = numbers
+        path = (x0, y0, x1, y1)
+        marks.append(Mark(kind=kind, squares=squares_of_path(path), path=path))
+    return tuple(marks), tuple(unknown)
 
 
 def ir_marks(pairs: Iterable[tuple[str, str]]) -> tuple[tuple[Mark, ...], tuple[str, ...]]:
@@ -328,10 +380,11 @@ def _new_blocks(
             unmatched += 1
             continue
         diagram = queue[index]
-        if item.marks and isinstance(diagram, Diagram):
+        if (item.marks or item.strokes) and isinstance(diagram, Diagram):
             marks, unknown = ir_marks(item.marks)
-            queue[index] = replace(diagram, marks=(*diagram.marks, *marks))
-            unknown_marks.extend(unknown)
+            strokes, unknown_strokes = ir_strokes(item.strokes)
+            queue[index] = replace(diagram, marks=(*diagram.marks, *strokes, *marks))
+            unknown_marks.extend((*unknown, *unknown_strokes))
         blocks.extend(queue[: index + 1])
         del queue[: index + 1]
     blocks.extend(queue)
