@@ -491,7 +491,12 @@ class PainelDeRotulagem(QWidget):
         if pdf_inicial is not None:
             self._select_document(inicial)
         elif docs:
-            self._select_document(docs[0])
+            # Nobody asked for this book: it opens when the tab is shown (``showEvent``).  Opening it
+            # here put a message box in front of the trunk's window, before the window itself, when
+            # the PDF had been moved since.
+            self._abrir_pendente = docs[0]
+            self.document = docs[0]
+            self.doc_box.setCurrentText(docs[0])
         self._refresh_status()
 
     # -- widgets ------------------------------------------------------------ #
