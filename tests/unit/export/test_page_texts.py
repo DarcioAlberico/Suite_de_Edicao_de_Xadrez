@@ -16,6 +16,7 @@ para EPUB…/DOCX…* wrote the suite's reading of the same pages.  What is pinn
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -35,11 +36,18 @@ from caissa.core.model import (  # noqa: E402
     MarkKind,
     Paragraph,
     Provenance,
+    Rect,
     SourceKind,
     Text,
 )
 from caissa.export import export_book, read_epub  # noqa: E402
-from caissa.export.page_texts import PageText, apply_page_texts, ir_marks  # noqa: E402
+from caissa.export.page_texts import (  # noqa: E402
+    PageText,
+    PageTextsApplied,
+    apply_page_texts,
+    ir_marks,
+    page_text_of,
+)
 from caissa.ingest.pdf import (  # noqa: E402
     ImportReport,
     ImportResult,
@@ -66,7 +74,7 @@ def _diagram(page: int, fen: str = FEN) -> Diagram:
     return Diagram(
         fen=fen,
         source=DiagramSource(kind=SourceKind.PDF_TEXT_LAYER, path="livro.pdf", page_index=page,
-                             rect=(10.0, 20.0, 110.0, 120.0)),
+                             rect=Rect(x=10.0, y=20.0, width=100.0, height=100.0)),
         provenance=_prov(page),
     )
 
@@ -172,6 +180,84 @@ def test_the_report_in_hand_is_not_touched() -> None:
         assert applied.imported.report is imported.report
     assert imported.report.counters == before
     assert [_words(b) for b in imported.document.body] == ["um"], "the import in hand stays as read"
+
+
+def _at(diagram: Diagram, rect: tuple[float, float, float, float]) -> Diagram:
+    x0, y0, x1, y1 = rect
+    assert diagram.provenance is not None
+    where = Rect(x=x0, y=y0, width=x1 - x0, height=y1 - y0)
+    return replace(diagram, provenance=replace(diagram.provenance, rect=where))
+
+
+LEFT = (54.7, 89.7, 213.7, 249.1)
+RIGHT = (231.4, 89.3, 388.5, 246.8)
+BELOW = (230.7, 380.6, 389.5, 539.7)
+"""Where the trunk finds the three diagrams of page 23 of Caldeira's book."""
+ARROW = [{"kind": "seta", "from": [4.5, 4.5], "to": [4.5, 1.5]}]
+
+
+def _diagrams(applied: PageTextsApplied) -> list[Diagram]:
+    return [b for b in applied.imported.document.body if isinstance(b, Diagram)]
+
+
+def test_the_arrow_goes_to_the_diagram_at_its_place_and_not_to_the_next_one() -> None:
+    # The real page: the import reads the right column first, the notebook the left one.
+    right = _at(_diagram(0), (232.4, 90.4, 388.5, 246.5))
+    left = _at(_diagram(0, "8/8/8/8/8/8/8/K6k w - - 0 1"), (55.7, 90.8, 213.8, 248.9))
+    below = _at(_diagram(0), (231.7, 381.9, 389.3, 539.5))
+    page = _page(
+        0, {**MARK, "rect": LEFT, "strokes": ARROW}, _text("meio"), {**MARK, "rect": RIGHT},
+        {**MARK, "rect": BELOW},
+    )
+    applied = apply_page_texts(_imported(right, left, below), [page])
+    got = _diagrams(applied)
+    assert [d.id for d in got] == [left.id, right.id, below.id], "and in the notebook's order"
+    assert [len(d.marks) for d in got] == [1, 0, 0]
+    assert applied.notes == ()
+
+
+def test_the_arrow_of_a_diagram_the_import_missed_is_left_out_and_said() -> None:
+    right = _at(_diagram(0), RIGHT)
+    page = _page(0, {**MARK, "rect": LEFT, "strokes": ARROW}, {**MARK, "rect": RIGHT})
+    applied = apply_page_texts(_imported(right), [page])
+    assert _diagrams(applied) == [right], "the neighbour does not receive it"
+    assert applied.notes == (
+        "página 1: 1 diagrama(s) do caderno sem diagrama correspondente na importação",
+        "página 1: as setas e marcas de 1 diagrama(s) do caderno ficaram de fora, porque a "
+        "importação não achou o diagrama no mesmo lugar",
+    )
+
+
+def test_when_no_place_meets_the_order_places_the_diagram_without_its_arrow() -> None:
+    diagram = _at(_diagram(0), BELOW)
+    page = _page(0, {**MARK, "rect": LEFT, "strokes": ARROW}, _text("depois"))
+    applied = apply_page_texts(_imported(diagram), [page])
+    assert applied.imported.document.body[0] is diagram
+    assert len(applied.notes) == 1
+    assert "ficaram de fora" in applied.notes[0]
+
+
+def test_a_picture_before_a_diagram_still_comes_along_with_it() -> None:
+    picture = Figure(content=(), provenance=_prov(0))
+    right, left = _at(_diagram(0), RIGHT), _at(_diagram(0), LEFT)
+    page = _page(0, {**MARK, "rect": LEFT}, _text("meio"), {**MARK, "rect": RIGHT})
+    body = apply_page_texts(_imported(right, picture, left), [page]).imported.document.body
+    assert [getattr(b, "id", None) for b in (body[0], body[1], body[3])] == [
+        picture.id, left.id, right.id,
+    ]
+
+
+@pytest.mark.parametrize("rect", ["abcd", [1, 2, 3], [0, 0, float("nan"), 1], 7])
+def test_a_place_that_does_not_read_is_refused(rect: object) -> None:
+    with pytest.raises(ValueError, match="lugar"):
+        PageText.from_dict(_page(0, {**MARK, "rect": rect}))
+
+
+def test_the_way_back_says_where_each_diagram_is() -> None:
+    imported = _imported(_at(_diagram(0), LEFT), _diagram(0))
+    first, second = page_text_of(imported, 0)["paragraphs"]
+    assert first["rect"] == pytest.approx(LEFT)
+    assert "rect" not in second
 
 
 def test_the_losses_are_said() -> None:

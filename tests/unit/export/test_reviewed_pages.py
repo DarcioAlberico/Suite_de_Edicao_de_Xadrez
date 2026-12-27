@@ -28,6 +28,7 @@ from caissa.core.model import (
     Paragraph,
     ParagraphProps,
     Provenance,
+    Rect,
     RunProps,
     SourceKind,
     Strong,
@@ -64,7 +65,7 @@ def _diagram(page: int) -> Diagram:
             kind=SourceKind.PDF_TEXT_LAYER,
             path="livro.pdf",
             page_index=page,
-            rect=(10.0, 20.0, 110.0, 120.0),
+            rect=Rect(x=10.0, y=20.0, width=100.0, height=100.0),
         ),
         provenance=_prov(page),
     )
