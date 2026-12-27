@@ -33,14 +33,11 @@ the real ``labeling/``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
-import time
-
 import contextlib
-
 import json
 import os
+import time
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +54,7 @@ __all__ = [
     "decisions_dir",
     "decisions_path",
     "record",
+    "record_many",
 ]
 
 RectT = tuple[float, float, float, float]
@@ -288,6 +286,35 @@ def record(
         if not current.document:
             current = replace(current, document=Path(pdf_path).name)
         return current.add(decision).save(path)
+
+
+def _moment(text: str) -> datetime:
+    """When a decision was made; a stamp that does not read is older than any that does."""
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return datetime.min.replace(tzinfo=UTC)
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def record_many(
+    pdf_path: Path | str, decisions: Iterable[DiagramDecision], *, root: Path | str | None = None
+) -> Path:
+    """:func:`record` for the positions the trunk saved while it could not reach this package.
+
+    One read and one write for all of them.  They arrive late, so a decision already here for
+    the same diagram and **newer** than the one arriving stays.
+    """
+    path = decisions_path(pdf_path, root=root)
+    with _locked(path):
+        current = DiagramDecisions.load(path) if path.is_file() else DiagramDecisions()
+        if not current.document:
+            current = replace(current, document=Path(pdf_path).name)
+        for decision in decisions:
+            here = current.match(decision.page_index, decision.rect)
+            if here is None or _moment(here.decided_at) <= _moment(decision.decided_at):
+                current = current.add(decision)
+        return current.save(path)
 
 
 @contextlib.contextmanager

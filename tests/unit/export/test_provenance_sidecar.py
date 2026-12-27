@@ -24,6 +24,7 @@ from caissa.core.model import (
     Provenance,
     RecognitionPath,
     RecognitionResult,
+    Rect,
     SourceKind,
     SquareRepair,
     Text,
@@ -43,7 +44,7 @@ def _diagram(page: int, x0: float = 10.0, *, verified: bool = False) -> Diagram:
     return Diagram(
         fen=FEN,
         source=DiagramSource(kind=SourceKind.PDF_TEXT_LAYER, path="livro.pdf", content_hash="cc" * 32,
-                             page_index=page, rect=(x0, 20.0, x0 + 100.0, 120.0), dpi=220.0,
+                             page_index=page, rect=Rect(x=x0, y=20.0, width=100.0, height=100.0), dpi=220.0,
                              image_hash="ab" * 32),
         recognition=RecognitionResult(
             fen=FEN, per_square_confidence=tuple([0.99] * 64), path=RecognitionPath.VECTOR_INFERRED,
@@ -51,7 +52,8 @@ def _diagram(page: int, x0: float = 10.0, *, verified: bool = False) -> Diagram:
             repairs=(SquareRepair(square="d6", recognised="Q", repaired="q", reason="tinta"),),
             alternatives=(FenCandidate(fen=FEN, score=0.3),), warnings=("cor pela tinta",)),
         verified_by_human=verified,
-        provenance=Provenance(kind=SourceKind.OCR, page_index=page, engine="cvoff", confidence=0.97,
+        provenance=Provenance(rect=Rect(x=x0, y=20.0, width=100.0, height=100.0),
+                              kind=SourceKind.OCR, page_index=page, engine="cvoff", confidence=0.97,
                               verified_by_human=verified, document_hash="cc" * 32),
     )
 
@@ -99,7 +101,8 @@ def test_a_synthetic_item_survives_export_and_reimport(tmp_path: Path):
     diagram = document.body[0]
     assert back["fen"] == diagram.fen
     assert back["id"] == str(diagram.id)
-    assert tuple(back["rect"]) == diagram.source.rect
+    assert back["rect"] == [10.0, 20.0, 110.0, 120.0]
+    assert back["provenance"]["rect"] == [10.0, 20.0, 110.0, 120.0]
     assert back["recognition"]["per_square_confidence"] == list(diagram.recognition.per_square_confidence)
 
 

@@ -19,8 +19,11 @@ to the pages it covers.
   figure of an abstained OCR region (``note`` starting with ``"OCR abstido"``).  The notebook
   holds what those said, read and corrected.
 * The page's **pictures** stay -- diagrams, figures -- in their order, and each diagram mark
-  of the notebook takes the next one, so the diagram lands between the paragraphs where the
-  person sees it.  What no mark took follows the page's text.
+  of the notebook takes the one printed at the same place of the page (its ``rect``), so the
+  diagram lands between the paragraphs where the person sees it.  What no mark took follows the
+  page's text.  The order alone does not say which is which: the two readers order the columns
+  differently and one may miss a diagram the other found, and an arrow would land on the wrong
+  board.  It decides only where a side has no place to compare (:func:`_diagram_of_each_mark`).
 * The **marks printed on a diagram** (the trunk's ``marks``: star, X, ring, dot, cross, read
   from the crop by two readers that agreed) go onto the diagram the mark took, as IR
   :class:`Mark` s -- see :data:`_MARK_OF_NOTEBOOK`.  The import's reading has no such marks, so
@@ -42,6 +45,7 @@ and how the import got the decisions is :mod:`caissa.export.reviewed_pages`.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
@@ -130,6 +134,13 @@ _BOARD_SIDE: Final = 8.0
 Stroke = tuple[str, float, float, float, float]
 """``(trunk stroke, x0, y0, x1, y1)``, in squares from the a8 corner."""
 
+PageRect = tuple[float, float, float, float]
+"""``(x0, y0, x1, y1)`` on the page, in points from its top left corner."""
+
+_SAME_PLACE: Final = 0.5
+"""From this share of overlap (intersection over union) two rectangles are the same diagram.  The
+two detectors differ by a point or so on a board 150 points wide; neighbours do not overlap."""
+
 _JOINED: Final = "continua até a página"
 """What the importer writes in ``provenance.note`` of a paragraph joined across pages."""
 
@@ -169,6 +180,8 @@ class TextParagraph:
     """For a diagram mark: ``(square, trunk mark)`` pairs, sorted by square."""
     strokes: tuple[Stroke, ...] = ()
     """For a diagram mark: the arrows, rules and frames a person annotated on it."""
+    rect: PageRect | None = None
+    """For a diagram mark: where the diagram is on the page; ``None`` from a trunk before it."""
 
     @property
     def is_diagram(self) -> bool:
@@ -215,6 +228,7 @@ class PageText:
                     fen=str(item.get("fen", "")),
                     marks=_marks_from(item.get("marks")),
                     strokes=_strokes_from(item.get("strokes")),
+                    rect=_rect_from(item.get("rect")),
                 )
             )
         return cls(
@@ -257,6 +271,19 @@ def _strokes_from(value: object) -> tuple[Stroke, ...]:
             raise ValueError(f"traco de diagrama invalido: {item!r}")
         strokes.append((kind, *numbers))
     return tuple(strokes)
+
+
+def _rect_from(value: object) -> PageRect | None:
+    """``[x0, y0, x1, y1]``; absent or without area is none, one that does not read refuses."""
+    if value is None:
+        return None
+    try:
+        x0, y0, x1, y1 = (float(number) for number in value)  # type: ignore[attr-defined]
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"lugar do diagrama ilegível: {value!r}") from error
+    if not all(math.isfinite(number) for number in (x0, y0, x1, y1)):
+        raise ValueError(f"lugar do diagrama ilegível: {value!r}")
+    return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
 
 
 def ir_strokes(strokes: Iterable[Stroke]) -> tuple[tuple[Mark, ...], tuple[str, ...]]:
@@ -357,38 +384,120 @@ def _provenance(page: PageText, model: Provenance | None) -> Provenance:
     )
 
 
+def _rect_of(block: Block) -> PageRect | None:
+    """Where the import found the block, when it said so in points of the page."""
+    rect = getattr(getattr(block, "provenance", None), "rect", None)
+    if rect is None or rect.unit != "pt" or rect.width <= 0 or rect.height <= 0:
+        return None
+    return (rect.x, rect.y, rect.right, rect.bottom)
+
+
+def _overlap(a: PageRect, b: PageRect) -> float:
+    """Intersection over union of two rectangles with area."""
+    width = min(a[2], b[2]) - max(a[0], b[0])
+    height = min(a[3], b[3]) - max(a[1], b[1])
+    if width <= 0 or height <= 0:
+        return 0.0
+    shared = width * height
+    return shared / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - shared)
+
+
+def _diagram_of_each_mark(
+    marks: Sequence[TextParagraph], blocks: Sequence[Block]
+) -> dict[int, tuple[int, bool]]:
+    """``mark -> (block, sure)``: the diagram each notebook mark is, by its place on the page.
+
+    Where one side has no place, the mark takes the next diagram left, as it did before the
+    trunk sent it.  With places on both sides and **none** that meets, the two are not measuring
+    the same page: the order still says where the diagrams go in the text, but ``sure`` is
+    ``False``, and what was printed on one diagram must not be drawn on another.
+    """
+    diagrams = {i: _rect_of(b) for i, b in enumerate(blocks) if isinstance(b, Diagram)}
+    pairs = sorted(
+        (
+            (_overlap(mark.rect, rect), m, d)
+            for m, mark in enumerate(marks)
+            for d, rect in diagrams.items()
+            if mark.rect is not None and rect is not None
+        ),
+        key=lambda pair: (-pair[0], pair[1], pair[2]),
+    )
+    found: dict[int, tuple[int, bool]] = {}
+    left = dict(diagrams)
+    for share, m, d in pairs:
+        if share >= _SAME_PLACE and m not in found and d in left:
+            found[m] = (d, True)
+            del left[d]
+    same_page = bool(found)
+    for m, mark in enumerate(marks):
+        if m in found:
+            continue
+        for d, rect in left.items():
+            comparable = mark.rect is not None and rect is not None
+            if comparable and same_page:
+                continue
+            found[m] = (d, not comparable)
+            del left[d]
+            break
+    return found
+
+
+def _with_printed(diagram: Diagram, mark: TextParagraph) -> tuple[Diagram, tuple[str, ...]]:
+    """The diagram with what the book prints on it, and the names this suite does not know."""
+    if not (mark.marks or mark.strokes):
+        return diagram, ()
+    marks, unknown = ir_marks(mark.marks)
+    strokes, unknown_strokes = ir_strokes(mark.strokes)
+    marked = replace(diagram, marks=(*diagram.marks, *strokes, *marks))
+    return marked, (*unknown, *unknown_strokes)
+
+
+@dataclass(slots=True)
+class _Left:
+    """What the notebook's page has and the book will not."""
+
+    diagrams: int = 0
+    """Marks with no diagram in the import."""
+    printed: int = 0
+    """Diagrams whose printed marks were left out for want of the right board."""
+    unknown: list[str] = field(default_factory=list)
+    """Printed marks this suite does not know."""
+
+
 def _new_blocks(
     page: PageText, kept: Sequence[Block], model: Provenance | None
-) -> tuple[list[Block], int, list[str]]:
-    """The page as the notebook has it, with the kept pictures.
-
-    Also returns the diagram marks left without a picture, and the printed marks this suite does
-    not know.
-    """
+) -> tuple[list[Block], _Left]:
+    """The page as the notebook has it, with the kept pictures; and what was left out."""
     provenance = _provenance(page, model)
-    queue = list(kept)
+    found = _diagram_of_each_mark([p for p in page.paragraphs if p.is_diagram], kept)
+    taken = {d for d, _sure in found.values()}
+    waiting = dict(enumerate(kept))
     blocks: list[Block] = []
-    unmatched = 0
-    unknown_marks: list[str] = []
+    left = _Left()
+    mark = -1
     for item in page.paragraphs:
         if not item.is_diagram:
             if any(run.text for run in item.runs):
                 blocks.append(_paragraph(item, provenance))
             continue
-        index = next((i for i, b in enumerate(queue) if isinstance(b, Diagram)), None)
-        if index is None:
-            unmatched += 1
+        mark += 1
+        if mark not in found:
+            left.diagrams += 1
+            left.printed += bool(item.marks or item.strokes)
             continue
-        diagram = queue[index]
-        if (item.marks or item.strokes) and isinstance(diagram, Diagram):
-            marks, unknown = ir_marks(item.marks)
-            strokes, unknown_strokes = ir_strokes(item.strokes)
-            queue[index] = replace(diagram, marks=(*diagram.marks, *strokes, *marks))
-            unknown_marks.extend((*unknown, *unknown_strokes))
-        blocks.extend(queue[: index + 1])
-        del queue[: index + 1]
-    blocks.extend(queue)
-    return blocks, unmatched, unknown_marks
+        index, sure = found[mark]
+        # The pictures before it come along, but not a diagram another mark is waiting for.
+        along = [i for i in waiting if i < index and i not in taken]
+        blocks.extend(waiting.pop(i) for i in along)
+        diagram = waiting.pop(index)
+        if sure and isinstance(diagram, Diagram):
+            diagram, unknown = _with_printed(diagram, item)
+            left.unknown.extend(unknown)
+        else:
+            left.printed += bool(item.marks or item.strokes)
+        blocks.append(diagram)
+    blocks.extend(waiting.values())
+    return blocks, left
 
 
 def _page_blocks(page: PageText, blocks: Sequence[Block]) -> tuple[list[Block], list[str]]:
@@ -400,16 +509,21 @@ def _page_blocks(page: PageText, blocks: Sequence[Block]) -> tuple[list[Block], 
         for block in blocks
         if _is_text(block) and _JOINED in (getattr(block.provenance, "note", None) or "")
     ]
-    new, unmatched, unknown_marks = _new_blocks(page, [b for b in blocks if not _is_text(b)], model)
-    if unknown_marks:
+    new, left = _new_blocks(page, [b for b in blocks if not _is_text(b)], model)
+    if left.unknown:
         notes.append(
             f"página {page.page_index + 1}: marca(s) do caderno que a suíte não conhece, "
-            f"deixada(s) de fora: {', '.join(sorted(set(unknown_marks)))}"
+            f"deixada(s) de fora: {', '.join(sorted(set(left.unknown)))}"
         )
-    if unmatched:
+    if left.diagrams:
         notes.append(
-            f"página {page.page_index + 1}: {unmatched} diagrama(s) do caderno sem diagrama "
+            f"página {page.page_index + 1}: {left.diagrams} diagrama(s) do caderno sem diagrama "
             "correspondente na importação"
+        )
+    if left.printed:
+        notes.append(
+            f"página {page.page_index + 1}: as setas e marcas de {left.printed} diagrama(s) do "
+            "caderno ficaram de fora, porque a importação não achou o diagrama no mesmo lugar"
         )
     return new, notes
 
@@ -572,7 +686,11 @@ def page_text_of(
                 paragraphs.append({"kind": "text", "style": "notation", "alignment": "",
                                    "runs": [{"text": moves}]})
         elif isinstance(block, Diagram):
-            paragraphs.append({"kind": "diagram", "fen": block.fen, "alignment": ""})
+            mark: dict[str, Any] = {"kind": "diagram", "fen": block.fen, "alignment": ""}
+            rect = _rect_of(block)
+            if rect is not None:
+                mark["rect"] = list(rect)
+            paragraphs.append(mark)
     return {"format": FORMAT, "page_index": int(page_index), "state": state, "saved_at": saved_at,
             "paragraphs": paragraphs}
 

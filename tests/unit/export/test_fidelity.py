@@ -9,10 +9,26 @@ exporter cannot pass by ignoring the hard cases.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from corpus import CORPUS_SEED, FORMATS, MARKUP_FORMATS, SIDECAR_FORMATS
 
-from caissa.core.model import Document
+from caissa.core.model import (
+    Color,
+    Document,
+    LengthUnit,
+    Measure,
+    Paragraph,
+    RunProps,
+    StrikeStyle,
+    Table,
+    TableCell,
+    TableColumn,
+    TableRow,
+    Text,
+    UnderlineStyle,
+)
 from caissa.export.fidelity import (
     MINIMUM_FIDELITY,
     FidelityReport,
@@ -165,6 +181,31 @@ def test_by_node_type_counts_nodes_and_not_losses(
     report = reports["html"]
     for tag, (damaged, total) in report.by_node_type().items():
         assert damaged <= total, f"{tag}: {damaged} danificados de {total}"
+
+
+def test_the_underline_keeps_its_colour_beside_a_coloured_strike(tmp_path: Path) -> None:
+    """CSS has one decoration colour; the second one must not cost the first."""
+    props = RunProps(
+        underline=UnderlineStyle.SINGLE,
+        underline_color=Color.from_hex("#c4b32c"),
+        strikethrough=StrikeStyle.SINGLE,
+        strikethrough_color=Color.from_hex("#112233"),
+    )
+    document = Document(body=(Paragraph(content=(Text(content="dois traços", props=props),)),))
+    for name in ("html", "epub"):
+        report = export_then_reimport(document, name, directory=tmp_path / name)
+        assert [loss for loss in report.silent_losses if loss.node_type != "document"] == []
+
+
+def test_a_table_measured_in_twips_comes_back_in_twips(tmp_path: Path) -> None:
+    """The column and the table keep the unit they were authored in, as an indent does."""
+    twips = Measure(value=1440.0, unit=LengthUnit.TWIP)
+    cell = TableCell(content=(Paragraph(content=(Text(content="a"),)),))
+    column = TableColumn(width=twips, min_width=Measure(value=2.0, unit=LengthUnit.CM))
+    table = Table(columns=(column,), rows=(TableRow(cells=(cell,)),), width=twips)
+    for name in ("html", "epub"):
+        report = export_then_reimport(Document(body=(table,)), name, directory=tmp_path / name)
+        assert [loss for loss in report.silent_losses if loss.node_type != "document"] == []
 
 
 def test_the_summary_is_in_portuguese(reports: dict[str, FidelityReport]) -> None:
