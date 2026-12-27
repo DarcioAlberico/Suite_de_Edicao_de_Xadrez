@@ -1029,3 +1029,22 @@ def test_a_book_whose_pdf_is_gone_is_closed_not_turned(app, tmp_path: Path, monk
     assert painel.document is None
     assert painel.table.rowCount() == 0
     painel.close()
+
+
+def test_mounting_the_tab_opens_no_book_until_it_is_shown(app, tmp_path: Path, monkeypatch):
+    """The trunk mounts the tab before its window shows: a moved PDF held the whole program there."""
+    from caissa.ui.views import rotulagem as vista
+
+    caixas: list[str] = []
+    monkeypatch.setattr(vista.QMessageBox, "critical",
+                        lambda _p, _t, texto, *a: caixas.append(texto))
+    project = vista.abrir_projeto(tmp_path / "proj", revisor="ana")
+    project.documents["Sumiu"] = str(tmp_path / "Sumiu.pdf")
+    painel = vista.PainelDeRotulagem(projeto=project)
+    assert caixas == []
+    assert painel.document == "Sumiu"
+    painel.show()
+    app.processEvents()
+    assert len(caixas) == 1
+    assert painel.document is None
+    painel.close()
