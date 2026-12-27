@@ -8,6 +8,7 @@ through ``root=`` or the :data:`ENV_ROOT` variable pointed at ``tmp_path``.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from caissa.ocr.diagram_decisions import (
     decisions_dir,
     decisions_path,
     record,
+    record_many,
 )
 
 FEN_A = "8/8/8/4k3/8/8/4K3/8 w - - 0 1"
@@ -96,6 +98,19 @@ def test_record_loads_or_creates_adds_and_saves(tmp_path: Path) -> None:
     assert loaded.match(3, BOX).fen == FEN_B
     record(pdf, _decision(FEN_A, rect=FAR, page=3), root=tmp_path / "d")
     assert len(DiagramDecisions.for_pdf(pdf, root=tmp_path / "d")) == 2
+
+
+def test_positions_that_arrive_late_do_not_undo_a_newer_decision(tmp_path: Path) -> None:
+    pdf, root = tmp_path / "livro.pdf", tmp_path / "d"
+    newer = replace(_decision(FEN_B), decided_at="2026-12-20T10:00:00+00:00")
+    record(pdf, newer, root=root)
+    late = replace(_decision(FEN_A, rect=NEAR), decided_at="2026-11-15T08:34:52Z")
+    other = replace(_decision(FEN_A, rect=FAR), decided_at="2026-11-15T08:34:52Z")
+    saved = DiagramDecisions.load(record_many(pdf, [late, other], root=root))
+    assert set(saved.items) == {newer, other}
+    newest = replace(late, decided_at="2026-12-21T10:00:00Z")
+    saved = DiagramDecisions.load(record_many(pdf, [newest], root=root))
+    assert set(saved.items) == {newest, other}
 
 
 def test_apply_returns_the_hit_with_the_decision_or_the_hit_untouched() -> None:
