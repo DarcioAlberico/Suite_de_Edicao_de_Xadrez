@@ -1739,7 +1739,9 @@ class PdfImporter:
             stipulation=stipulation,
             solution=solution,
             side_to_move_indicator=side_known,
-            alt_text=(crop.description if crop else None),
+            # No ``alt_text``: the exporters describe the position piece by piece, and what the
+            # crop had to say ("Imagem da página 31 (131 × 131 pt)") would silence that.
+            verified_by_human=decision is not None,
             provenance=self._provenance(
                 entry.page_index,
                 hit.box,

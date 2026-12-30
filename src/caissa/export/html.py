@@ -4363,18 +4363,20 @@ def _js_cdata(text: str) -> str:
     return "\n//<![CDATA[\n" + text.replace("]]>", "]] >") + "\n//]]>\n"
 
 
-def ir_json(document: Document) -> str:
+def ir_json(document: Document, *, payload: Mapping[str, Any] | None = None) -> str:
     """Serialise the IR exactly, in characters any XML or UTF-8 file can hold.
 
     Args:
         document: The IR.
+        payload: What to write in place of ``document_to_payload(document)``.
 
     Returns:
         The JSON. A character XML refuses is written as a JSON escape, so the
         copy that reopens the document keeps what the visible page had to drop.
     """
-    payload = json.dumps(document_to_payload(document), ensure_ascii=False, separators=(",", ":"))
-    return _XML_ILLEGAL.sub(lambda match: f"\\u{ord(match[0]):04x}", payload)
+    source = document_to_payload(document) if payload is None else payload
+    text = json.dumps(source, ensure_ascii=False, separators=(",", ":"))
+    return _XML_ILLEGAL.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
 
 
 def _ir_sidecar(document: Document, context: ExportContext) -> str:
