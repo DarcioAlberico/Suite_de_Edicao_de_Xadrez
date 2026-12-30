@@ -286,6 +286,7 @@ class _Ancora(QObject):
         self._devolvendo = False
         self._folga = 0
         self._piso: int | None = None  # a altura mínima do conteúdo antes do piso
+        self._escorado = False  # a altura mínima do conteúdo marcada no clique (`_escorar`)
         self._y = 0
         barra.rangeChanged.connect(self._devolver)
         barra.actionTriggered.connect(self._a_pessoa_rolou)
@@ -307,12 +308,37 @@ class _Ancora(QObject):
         folga sai quando a âncora se solta.
         """
         self._largar_os_vigiados()
+        self._escorar()
         self._controle = controle
         self._vigiados = vigiados
         self._y = self._onde(controle)
         for vigiado in vigiados:
             vigiado.installEventFilter(self)
         self._vigia.start()
+
+    def _escorar(self) -> None:
+        """Marca a altura de agora como a mínima do conteúdo, no clique, fora de um arranjo.
+
+        O `QLayout.activate` do Qt 6 lê, no começo, quais medidas mínimas do conteúdo alguém pôs, e
+        devolve essa marca no fim: a altura mínima que o piso põe dentro de uma ativação -- no
+        `Move` do controle, durante o arranjo -- perdia a marca, e a ativação seguinte a zerava. O
+        cartão que muda de texto com a linha pede uma: com o conteúdo inteiro na vista, um clique
+        numa linha de cartão alto e o duplo clique noutra de cartão da mesma altura, o piso ia a 0 e
+        o segundo clique caía na linha de cima (crítico da fase 5, ciclo 10: a Gallagher p. 51 a
+        1280×2400, a linha 8 na 7). Posta aqui, antes de qualquer ativação, a marca fica, e o piso
+        só muda o valor; e o conteúdo não encolhe enquanto a âncora segura. A altura de antes volta
+        ao soltar. O mesmo valor não marcaria de novo: o Qt só marca a altura que muda.
+        """
+        conteudo = self._rolagem.widget()
+        if conteudo is None or self._escorado:
+            return
+        if self._piso is None:
+            self._piso = conteudo.minimumHeight()
+        altura = max(conteudo.minimumHeight(), conteudo.height())
+        if conteudo.minimumHeight() == altura:
+            conteudo.setMinimumHeight(0)
+        conteudo.setMinimumHeight(altura)
+        self._escorado = True
 
     def _onde(self, controle: QWidget) -> int:
         return controle.mapTo(self._rolagem.viewport(), QPoint(0, 0)).y()
@@ -413,6 +439,7 @@ class _Ancora(QObject):
             if conteudo is not None:
                 conteudo.setMinimumHeight(self._piso)
             self._piso = None
+        self._escorado = False
 
 
 #: A âncora de cada rolagem, pelo endereço dela: o objeto Python da âncora vive enquanto a rolagem
@@ -528,7 +555,10 @@ class RolagemSegueOFoco(QObject):
         O foco que espera deixa de ser mostrado quando o mouse sossega -- a vista voltaria para ele
         meio segundo depois do clique, desfazendo a roda (crítico da fase 5, ciclo 9: a 1280×641, a
         roda levava a barra de 473 a 413, e o sossego a punha em 298) --, e passa a esperar só a
-        primeira tecla: o que se digita continua à vista.
+        primeira tecla: o que se digita continua à vista. A roda sobre outra rolagem da mesma janela
+        também (`eventFilter`): a da tabela da Rotulagem e a do visor da página não passam pelas
+        barras desta rolagem, e o sossego a levava à verdade debaixo de quem rolava (crítico da fase
+        5, ciclo 10: 489 → 314 na Clássica).
         """
         if self._esperando:
             self._so_na_tecla = True
@@ -544,7 +574,17 @@ class RolagemSegueOFoco(QObject):
             elif (tipo == QEvent.Type.KeyPress
                   and evento.key() not in _MODIFICADORES):  # type: ignore[attr-defined]
                 self._mostrar_o_pendente()
+            elif tipo == QEvent.Type.Wheel and self._na_janela(objeto):
+                # a roda noutra rolagem da mesma janela -- a tabela, o visor da página -- também é a
+                # pessoa rolando: a área não salta meio segundo depois (crítico da fase 5, ciclo 10)
+                self._a_pessoa_rolou(0)
         return super().eventFilter(objeto, evento)
+
+    def _na_janela(self, objeto: QObject | None) -> bool:
+        """``objeto`` é um controle da janela da rolagem que este seguidor segue."""
+        if not isinstance(objeto, QWidget) or sip.isdeleted(self._rolagem):
+            return False
+        return objeto.window() is self._rolagem.window()
 
     def _sossegou(self) -> None:
         if not no_meio_do_clique() and not self._so_na_tecla:

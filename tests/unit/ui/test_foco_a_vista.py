@@ -775,13 +775,15 @@ def test_the_focus_the_program_moves_on_the_release_waits_for_the_calm_too(app, 
     janela.close()
 
 
-def _janela_do_cartao(app):
+def _janela_do_cartao(app, *, altas=None, texto: bool = False):
     """A window 220 px tall: a scroll area with a card at the top whose height follows the line
-    chosen in the list below it -- 40 px on the even lines, 80 on the odd ones, as the Rotulagem's
-    card grows when the reason of the line wraps -- and a list of sixteen lines, all of them in it,
-    that takes the room the view has to spare (stretch 1, as the Rotulagem's table).  The line
-    chosen by a click anchors the list first (``foco_a_vista.ancorar``, looked up in the module, so
-    that the sabotage can take it away), as the Rotulagem's table does."""
+    chosen in the list below it -- 40 px on the even lines, 80 on the odd ones (or on ``altas``), as
+    the Rotulagem's card grows when the reason of the line wraps -- and a list of sixteen lines, all
+    of them in it, that takes the room the view has to spare (stretch 1, as the Rotulagem's table).
+    With ``texto`` the card also shows the line's text, as the Rotulagem's does (a new text asks for
+    a new arrangement of the content).  The line chosen by a click anchors the list first
+    (``foco_a_vista.ancorar``, looked up in the module, so that the sabotage can take it away), as
+    the Rotulagem's table does."""
     from PyQt6.QtWidgets import QLabel, QListWidget, QScrollArea, QVBoxLayout, QWidget
 
     from caissa.ui.widgets import foco_a_vista
@@ -806,7 +808,10 @@ def _janela_do_cartao(app):
     def escolheu(linha: int) -> None:
         if foco_a_vista.no_meio_do_clique():
             foco_a_vista.ancorar(rolagem, lista)
-        cartao.setFixedHeight(80 if linha % 2 else 40)
+        alta = linha in altas if altas is not None else bool(linha % 2)
+        cartao.setFixedHeight(80 if alta else 40)
+        if texto:
+            cartao.setText(f"o cartão da linha {linha}")
 
     lista.currentRowChanged.connect(escolheu)
     janela.resize(360, 220)
@@ -1220,6 +1225,121 @@ def test_when_the_content_fits_the_card_that_grows_gets_a_floor_until_the_calm(a
     monkeypatch.setattr(foco_a_vista._Ancora, "_pisar", lambda _self, _valor: None)
     no_segundo, _escolhida, _piso, _depois = duplo_clique_na_janela_alta()
     assert no_segundo != 1, "sabotaged: the list went down under the pointer"
+
+
+def test_the_floor_holds_while_the_card_changes_its_text_with_the_same_height(app, monkeypatch):
+    """Crítico da fase 5, ciclo 10 (não bloqueante 1): the floor was set inside the arrangement's
+    activation (in the anchored control's ``Move``), and Qt 6 gives back, at the end of an
+    activation, the mark of which minimum sizes someone set, read at its start: the next activation
+    took the floor to 0.  The card that changes its text with the line asks for one: with the whole
+    content in the view, a click on a line whose card grows and, within the double-click interval,
+    the double click on another line of the same card height -- the list went down under the
+    pointer, and the second click fell on the line above (the Gallagher p. 51 at 1280x2400, line 8
+    on 7).  The window where the content fits, the card taller on lines 3 to 6 and with the line's
+    text: a click on line 3, 150 ms, the double click on line 4 -- the second click on line 4, which
+    gets the double click and is chosen.  The sabotage: the anchor without the mark set at the
+    click (``_Ancora._escorar`` a no-op) -- the second click falls off line 4."""
+    from PyQt6.QtTest import QTest
+
+    from caissa.ui.widgets import foco_a_vista
+
+    def clique_e_duplo_clique() -> tuple[int, list[int], int, int]:
+        janela, rolagem, _cartao, lista, _segue = _janela_do_cartao(app, altas=range(3, 7),
+                                                                    texto=True)
+        janela.resize(360, 700)
+        for _vez in range(3):
+            app.processEvents()
+        alca = janela.windowHandle()
+        lista.setCurrentRow(2)
+        for _vez in range(3):
+            app.processEvents()
+        _sossegar(app)
+        assert rolagem.verticalScrollBar().maximum() == 0, "the whole content fits the view"
+        duplos: list[int] = []
+        lista.doubleClicked.connect(lambda indice: duplos.append(indice.row()))
+
+        def ponto_da(linha: int):
+            return lista.viewport().mapTo(janela, lista.visualItemRect(lista.item(linha)).center())
+
+        _clique(app, alca, ponto_da(3))
+        QTest.qWait(150)
+        ponto = ponto_da(4)  # where the line is when the pointer gets there
+        _clique(app, alca, ponto)
+        QTest.qWait(80)  # the time between the two clicks of a double click
+        no_segundo = _linha_sob(janela, lista, ponto)
+        _segundo_clique_de_um_duplo(app, janela, alca, ponto)
+        _sossegar(app)
+        escolhida = lista.currentRow()
+        depois = rolagem.widget().minimumHeight()
+        janela.close()
+        return no_segundo, duplos, escolhida, depois
+
+    no_segundo, duplos, escolhida, depois = clique_e_duplo_clique()
+    assert no_segundo == 4, "the list stayed under the pointer"
+    assert duplos == [4], "the double click reaches line 4"
+    assert escolhida == 4
+    assert depois == 0, "the floor and the mark taken away at the calm"
+
+    monkeypatch.setattr(foco_a_vista._Ancora, "_escorar", lambda _self: None)
+    no_segundo, _duplos, _escolhida, _depois = clique_e_duplo_clique()
+    assert no_segundo != 4, "sabotaged: the floor lost, the list went down under the pointer"
+
+
+def test_the_wheel_on_another_scroll_area_during_the_wait_stays_too(app, monkeypatch):
+    """Crítico da fase 5, ciclo 10 (não bloqueante 2): the wheel on another scroll area of the
+    window during the wait -- the Rotulagem's table, the page viewer -- does not pass through this
+    scroll area's bars, and at the calm the follower brought the scroll area to the box that waited,
+    under the pointer of the person scrolling (489 -> 314 in the Clássica).  Here: a click on a line
+    sends the focus to the box below the fold, and 100 ms later the wheel on the list, which
+    scrolls itself; at the calm the scroll area has not moved and the box is not shown; the first
+    key shows it, and the letter goes into it.  The sabotage: the follower that only hears its own
+    bars (``_na_janela`` false) -- at the calm the scroll area goes to the box."""
+    from PyQt6.QtCore import QPoint, QPointF, Qt
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+
+    from caissa.ui.widgets import foco_a_vista
+
+    def roda_na_lista() -> tuple[int, int, bool, bool, bool]:
+        janela, rolagem, linhas, caixa, botao = _janela_da_lista(app)
+        linhas.addItems([f"linha {k}" for k in range(4, 30)])  # the list scrolls itself
+        caixa.setPlainText("")
+        app.processEvents()
+        alca = janela.windowHandle()
+        barra = rolagem.verticalScrollBar()
+        ponto = _na_linha(app, janela, rolagem, linhas, botao)
+        _clique(app, alca, ponto)
+        assert app.focusWidget() is caixa
+        antes = barra.value()
+        da_lista = linhas.verticalScrollBar().value()
+        QTest.qWait(100)
+        vista = linhas.viewport()
+        centro = vista.rect().center()
+        roda = QWheelEvent(QPointF(centro), QPointF(vista.mapToGlobal(centro)), QPoint(0, 0),
+                           QPoint(0, -120), Qt.MouseButton.NoButton,
+                           Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(vista, roda)
+        app.processEvents()
+        a_lista_rolou = linhas.verticalScrollBar().value() != da_lista
+        _sossegar(app)
+        depois = barra.value()
+        escondida = not _inteiro(rolagem, caixa)
+        QTest.keyClick(caixa, Qt.Key.Key_X)
+        app.processEvents()
+        mostrada = _inteiro(rolagem, caixa) and caixa.toPlainText() == "x"
+        janela.close()
+        return antes, depois, a_lista_rolou, escondida, mostrada
+
+    antes, depois, a_lista_rolou, escondida, mostrada = roda_na_lista()
+    assert a_lista_rolou, "the wheel scrolls the list, not this scroll area"
+    assert depois == antes, "at the calm this scroll area has not moved"
+    assert escondida, "the box is not brought"
+    assert mostrada, "the first key shows the box, and the letter goes into it"
+
+    monkeypatch.setattr(foco_a_vista.RolagemSegueOFoco, "_na_janela", lambda _self, _objeto: False)
+    antes, depois, _a_lista_rolou, _escondida, _mostrada = roda_na_lista()
+    assert depois != antes, "sabotaged: at the calm the follower takes the scroll area to the box"
 
 
 def _montar_e_destruir(app) -> None:
