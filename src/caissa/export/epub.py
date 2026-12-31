@@ -35,6 +35,18 @@ Some books cannot reflow: a page whose diagrams sit in the margin beside the
 line they annotate is a *design*, not a stream of paragraphs. For those,
 ``EpubOptions(layout="fixed")`` writes ``rendition:layout pre-paginated`` with a
 viewport per page, and the same content flows into pages of a declared size.
+
+What the package does not carry
+-------------------------------
+The author's disk. An EPUB is handed on, and the importer records absolute paths
+-- where the PDF was, where the images were extracted -- which on Windows carry
+the user name. The package names the file only, in ``dc:source`` and in the
+embedded IR (``OEBPS/caissa-ir.json``, see ``_portable_payload``); the content
+hashes that identify the file travel as they are.
+
+Nor the images no page shows: the importer cuts out every diagram for the review,
+the book draws it, and the crop would be dead weight -- 15.7 of the 18.6 MB of a
+166-page book (2026-12-30).
 """
 
 from __future__ import annotations
@@ -45,8 +57,9 @@ import zipfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any, ClassVar, Literal
+from pathlib import Path, PureWindowsPath
+from typing import Any, ClassVar, Final, Literal
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from caissa.core.atomic import write_bytes_atomically
@@ -57,7 +70,9 @@ from caissa.core.model import (
     DocumentMetadata,
     Heading,
     ResourceKind,
+    document_to_payload,
 )
+from caissa.core.model.serialize import TYPE_KEY
 from caissa.export.base import ExportContext, Exporter, ExportError, ExportOptions, ExportResult
 from caissa.export.html import (
     BASE_CSS,
@@ -92,6 +107,8 @@ def _strip_ir_ids(markup: str) -> str:
 __all__ = ["EpubExporter", "EpubOptions", "read_epub"]
 
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+_BLOCK_TAGS = frozenset({"p", "figure", "table", "ul", "ol", "div", "blockquote", "pre"})
+"""Where a stretch without headings may be cut: the start of a top-level block."""
 
 
 CONTAINER_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -139,6 +156,11 @@ class EpubOptions(ExportOptions):
             but old readers still look for it and it costs a kilobyte.
         max_section_bytes: Split a chapter further when its XHTML exceeds this,
             at the next heading of any level.
+        max_unheaded_bytes: Split a stretch **without headings** that exceeds this,
+            between two blocks. Larger than ``max_section_bytes`` because most
+            readers start a file on a new page: under a heading the break is
+            welcome, between two exercises it leaves a gap. Without it a chapter
+            of a hundred diagrams was one file of 6.9 MB.
     """
 
     layout: Literal["reflowable", "fixed"] = "reflowable"
@@ -147,6 +169,7 @@ class EpubOptions(ExportOptions):
     split_level: int = 1
     include_ncx: bool = True
     max_section_bytes: int = 260_000
+    max_unheaded_bytes: int = 1_000_000
     #: Keep the ``data-ir-id`` identity of every node in the XHTML.  It is
     #: what makes a round trip measurable (:func:`read_epub` restores the
     #: ids and :mod:`caissa.export.fidelity` pairs the nodes by them), and
@@ -241,6 +264,15 @@ def _image_files(document: Document) -> list[_ImageFile]:
     return files
 
 
+def _images_shown(images: Sequence[_ImageFile], sections: Sequence[_Section]) -> list[_ImageFile]:
+    """Those of ``images`` some section points at; the rest stays out of the package."""
+    return [
+        image
+        for image in images
+        if any(f'src="{escape_attr(image.source)}"' in section.body for section in sections)
+    ]
+
+
 def _relink_images(page: str, images: Sequence[_ImageFile]) -> str:
     """Point every packaged image's ``src`` at ``../Images/<name>``.
 
@@ -253,6 +285,69 @@ def _relink_images(page: str, images: Sequence[_ImageFile]) -> str:
             f'src="{escape_attr(image.source)}"', f'src="../Images/{escape_attr(image.name)}"'
         )
     return page
+
+
+# --------------------------------------------------------------------------- #
+# What the package says about the author's disk
+# --------------------------------------------------------------------------- #
+
+#: The IR fields that name a place on the author's disk, by node tag: where the
+#: PDF was (a diagram's source, every node's provenance, the book's ``source``)
+#: and where the importer extracted an image to (a resource's ``path``).
+_LOCAL_PATH_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
+    "diagram_source": ("path",),
+    "provenance": ("document_path",),
+    "document_metadata": ("source",),
+    "resource": ("path",),
+}
+
+
+def _portable_path(value: str) -> str | None:
+    r"""An absolute path of this machine reduced to its file name; anything else as it is.
+
+    ``C:\Users\ana\Livros\Livro.pdf``, ``/home/ana/Livro.pdf``,
+    ``\\srv\livros\Livro.pdf``, ``~/Livro.pdf`` and ``file:///C:/Users/ana/Livro.pdf``
+    all become ``Livro.pdf``.  A relative path, a URL or a URN names no folder of
+    this disk and is kept.  ``None`` when no file name is left (a bare drive or root).
+    """
+    if value[:5].casefold() == "file:":
+        value = unquote(urlsplit(value).path)
+    elif not (PureWindowsPath(value).anchor or value.startswith("~")):
+        return value
+    return PureWindowsPath(value).name or None
+
+
+def _portable_payload(document: Document) -> dict[str, Any]:
+    """The IR as the package carries it: :func:`document_to_payload` without the author's disk.
+
+    An EPUB is made to be handed on, and the importer records absolute paths --
+    the PDF's in the book's ``source`` and in every node's provenance, the
+    scratch folder's in every image resource -- which put the author's folders
+    (on Windows, the user name) inside every book.  Those fields
+    (:data:`_LOCAL_PATH_FIELDS`) keep only the file name; the content hashes that
+    identify the file (``DiagramSource.content_hash``, ``Provenance.document_hash``,
+    ``Resource.content_hash``) and every other field travel as they are, so a
+    re-import is exact but for the folders.  The document in memory is untouched.
+    """
+    payload = document_to_payload(document)
+    pending: list[Any] = [payload]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+            continue
+        if not isinstance(item, dict):
+            continue
+        for name in _LOCAL_PATH_FIELDS.get(str(item.get(TYPE_KEY, "")), ()):
+            value = item.get(name)
+            if isinstance(value, str):
+                portable = _portable_path(value)
+                if portable is None:
+                    del item[name]
+                else:
+                    item[name] = portable
+        pending.extend(item.values())
+    return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,7 +439,7 @@ class EpubExporter(Exporter):
             for section in sections
         ]
 
-        images = _image_files(document)
+        images = _images_shown(_image_files(document), sections)
         files: list[tuple[str, bytes, int]] = [
             (
                 f"OEBPS/Text/{section.name}",
@@ -385,7 +480,8 @@ class EpubExporter(Exporter):
             files.append(
                 (
                     "OEBPS/caissa-ir.json",
-                    ir_json(document).encode("utf-8"),
+                    # Without the author's folders: the package is handed on.
+                    ir_json(document, payload=_portable_payload(document)).encode("utf-8"),
                     zipfile.ZIP_DEFLATED,
                 )
             )
@@ -448,6 +544,7 @@ class EpubExporter(Exporter):
         """
         level = getattr(context.options, "split_level", 1)
         limit = getattr(context.options, "max_section_bytes", 260_000)
+        unheaded = getattr(context.options, "max_unheaded_bytes", 1_000_000)
 
         groups: list[list[Block]] = [[]]
         for block in document.body:
@@ -462,7 +559,7 @@ class EpubExporter(Exporter):
             body = builder.blocks(tuple(group))
             headings = tuple(builder.headings[start:])
             title = headings[0][2] if headings else (document.metadata.title or "Texto")
-            for part_index, chunk in enumerate(_split_by_size(body, limit)):
+            for part_index, chunk in enumerate(_split_by_size(body, limit, unheaded)):
                 name = f"s{index:03d}{'' if part_index == 0 else f'-{part_index}'}.xhtml"
                 anchors = frozenset(anchors_in(chunk))
                 sections.append(
@@ -850,8 +947,9 @@ def _opf(
         meta.append(f"<dc:date>{escape(metadata.publication_date)}</dc:date>")
     if metadata.rights:
         meta.append(f"<dc:rights>{escape(metadata.rights)}</dc:rights>")
-    if metadata.source:
-        meta.append(f"<dc:source>{escape(metadata.source)}</dc:source>")
+    # The importer's ``source`` is the PDF's absolute path; the package names the file only.
+    if metadata.source and (source := _portable_path(metadata.source)):
+        meta.append(f"<dc:source>{escape(source)}</dc:source>")
     for subject in metadata.subjects:
         meta.append(f"<dc:subject>{escape(subject)}</dc:subject>")
     if metadata.isbn:
@@ -1303,30 +1401,54 @@ def _font_format(data: bytes) -> tuple[str, str, str]:
     return _FONT_FORMATS.get(data[:4], (".ttf", "font/ttf", "truetype"))
 
 
-def _split_by_size(body: str, limit: int) -> list[str]:
+def _split_by_size(body: str, limit: int, unheaded_limit: int = 0) -> list[str]:
     """Split rendered markup into chunks below a byte budget.
 
     Args:
         body: The rendered blocks.
         limit: Maximum bytes per chunk; zero disables splitting.
+        unheaded_limit: Maximum bytes of a stretch without headings, which is then
+            split between blocks; zero leaves it whole.
 
     Returns:
-        One or more chunks, split at heading boundaries.
+        One or more chunks, split at heading boundaries, and between blocks where a
+        stretch without headings alone exceeds ``unheaded_limit``.
     """
     if limit <= 0 or len(body.encode("utf-8")) <= limit:
         return [body]
-    pieces = split_markup(body, _HEADING_TAGS)
     chunks: list[str] = []
-    current = ""
-    for piece in pieces:
-        if current and len((current + piece).encode("utf-8")) > limit:
-            chunks.append(current)
-            current = piece
-        else:
-            current += piece
-    if current:
-        chunks.append(current)
+    for chunk in _pack(split_markup(body, _HEADING_TAGS), limit):
+        if unheaded_limit <= 0 or len(chunk.encode("utf-8")) <= unheaded_limit:
+            chunks.append(chunk)
+            continue
+        blocks = split_markup(chunk, _BLOCK_TAGS)
+        if len(blocks) > 1 and _starts_with_heading(chunk):
+            # A heading stays with what it announces.
+            blocks[:2] = [blocks[0] + blocks[1]]
+        chunks.extend(_pack(blocks, unheaded_limit))
     return chunks or [body]
+
+
+def _starts_with_heading(markup: str) -> bool:
+    """Whether the first element of ``markup`` is a heading."""
+    return re.match(r"\s*<h[1-6][\s>]", markup) is not None
+
+
+def _pack(pieces: Sequence[str], limit: int) -> list[str]:
+    """Join consecutive pieces while they fit in ``limit`` bytes; a larger piece stands alone."""
+    chunks: list[str] = []
+    current: list[str] = []
+    size = 0
+    for piece in pieces:
+        weight = len(piece.encode("utf-8"))
+        if current and size + weight > limit:
+            chunks.append("".join(current))
+            current, size = [], 0
+        current.append(piece)
+        size += weight
+    if current:
+        chunks.append("".join(current))
+    return chunks
 
 
 # --------------------------------------------------------------------------- #
@@ -1342,7 +1464,9 @@ def read_epub(path: Path | str, *, use_sidecar: bool = False) -> Document:
 
     Args:
         path: The ``.epub`` file.
-        use_sidecar: Prefer the packaged IR JSON when present.
+        use_sidecar: Prefer the packaged IR JSON when present. It is the exported
+            document but for the folders: a path of the author's disk comes back
+            as its file name (``_portable_payload``), hashes and all else intact.
 
     Returns:
         The reconstructed document.

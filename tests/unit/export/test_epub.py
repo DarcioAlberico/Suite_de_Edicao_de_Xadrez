@@ -12,13 +12,27 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
-from corpus import epubcheck_jar, java_available, run_epubcheck
+from corpus import epubcheck_jar, java_available, local_paths_in_epub, run_epubcheck
 
-from caissa.core.model import Document, DocumentMetadata, Paragraph, Text
+from caissa.core.model import (
+    Diagram,
+    DiagramSource,
+    Document,
+    DocumentMetadata,
+    Heading,
+    ImageBlock,
+    Paragraph,
+    Provenance,
+    Rect,
+    Resource,
+    SourceKind,
+    Text,
+)
 from caissa.export.epub import EpubExporter, EpubOptions, read_epub
 
 
@@ -176,6 +190,125 @@ def test_ir_ids_can_be_left_out_and_the_package_still_reads_back(
     assert len(body_clean) < len(body_kept)
     reread = read_epub(clean)
     assert len(reread.body) == len(read_epub(kept).body)
+
+
+def _png() -> bytes:
+    """A one-pixel PNG, for an image resource with real bytes on disk."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+        return struct.pack(">I", len(body)) + kind + body + crc
+
+    return (
+        bytes([0x89]) + b"PNG" + bytes([0x0D, 0x0A, 0x1A, 0x0A])
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes([0, 40, 120, 200])))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_the_package_carries_no_path_of_the_authors_disk(tmp_path: Path) -> None:
+    """The importer records absolute paths -- the PDF's in the book's ``source`` and in
+    every node's provenance, the extracted image's in its resource -- and on Windows they
+    carry the user's name.  A package is handed on: the embedded IR and ``dc:source`` name
+    the file only, the hashes stay, and the packaged IR reads back as the document but for
+    the folders."""
+    pdf = str(tmp_path / "Livros" / "Livro.pdf")
+    image = tmp_path / "assets" / "fig.png"
+    image.parent.mkdir()
+    image.write_bytes(_png())
+    rect = Rect(x=72.0, y=120.0, width=200.0, height=200.0)
+    provenance = Provenance(kind=SourceKind.VISION, document_path=pdf, document_hash="cc" * 32,
+                            page_index=0, rect=rect)
+    paragraph = Paragraph(content=(Text(content="Um parágrafo lido do PDF."),),
+                          provenance=provenance)
+    figure = ImageBlock(resource="fig", alt_text="Uma figura")
+    diagram = Diagram(
+        fen="6k1/5ppp/3q4/4R3/8/8/5PPP/6K1 b - - 0 1", stipulation="Mate em 2",
+        provenance=provenance,
+        source=DiagramSource(kind=SourceKind.VISION, path=pdf, content_hash="cc" * 32,
+                             page_index=0, rect=rect),
+    )
+    resource = Resource(key="fig", path=str(image), media_type="image/png",
+                        content_hash="ee" * 32)
+    document = Document(metadata=DocumentMetadata(title="Livro", source=pdf),
+                        resources=(resource,), body=(paragraph, figure, diagram))
+    target = tmp_path / "livro.epub"
+    EpubExporter().export(document, target)
+
+    assert local_paths_in_epub(target, tmp_path) == []
+    with zipfile.ZipFile(target) as archive:
+        opf = archive.read("OEBPS/content.opf").decode("utf-8")
+        assert any(name.startswith("OEBPS/Images/") for name in archive.namelist())
+    assert "<dc:source>Livro.pdf</dc:source>" in opf
+    named = replace(provenance, document_path="Livro.pdf")
+    expected = replace(
+        document,
+        metadata=replace(document.metadata, source="Livro.pdf"),
+        resources=(replace(resource, path="fig.png"),),
+        body=(
+            replace(paragraph, provenance=named),
+            figure,
+            replace(diagram, provenance=named, source=replace(diagram.source, path="Livro.pdf")),
+        ),
+    )
+    assert read_epub(target, use_sidecar=True) == expected
+    assert read_epub(target).metadata.source == "Livro.pdf"
+
+
+def test_an_image_no_page_shows_stays_out_of_the_package(tmp_path: Path) -> None:
+    """The importer cuts out every diagram for the review and the book draws it instead:
+    the crops were 15.7 of the 18.6 MB of a real book."""
+    resources = []
+    for key in ("fig", "diagrama-p1"):
+        path = tmp_path / f"{key}.png"
+        path.write_bytes(_png())
+        resources.append(Resource(key=key, path=str(path), media_type="image/png"))
+    figure = ImageBlock(resource="fig", alt_text="x")
+    document = Document(resources=tuple(resources), body=(figure,))
+    target = tmp_path / "livro.epub"
+    EpubExporter().export(document, target)
+    with zipfile.ZipFile(target) as archive:
+        images = [n for n in archive.namelist() if n.startswith("OEBPS/Images/")]
+        opf = archive.read("OEBPS/content.opf").decode("utf-8")
+    assert images == ["OEBPS/Images/fig.png"]
+    assert "diagrama-p1" not in opf
+
+
+def _texts(path: Path) -> list[str]:
+    """The XHTML of each text file, in reading order (``s000``, ``s000-1``, ...)."""
+    with zipfile.ZipFile(path) as archive:
+        names = [n for n in archive.namelist() if n.startswith("OEBPS/Text/")]
+        return [archive.read(name).decode("utf-8") for name in names]
+
+
+def test_a_long_stretch_without_headings_is_split_between_blocks(tmp_path: Path) -> None:
+    """A chapter of a hundred exercises has one heading: it was one file of 6.9 MB."""
+    paragraphs = tuple(
+        Paragraph(content=(Text(content=f"n{i:02d} " + "x" * 900),)) for i in range(40)
+    )
+    document = Document(body=(Heading(level=1, content=(Text(content="Um"),)), *paragraphs))
+    target = tmp_path / "livro.epub"
+    EpubExporter().export(
+        document, target, EpubOptions(max_section_bytes=5_000, max_unheaded_bytes=10_000)
+    )
+    texts = _texts(target)
+    assert len(texts) > 3
+    assert all(len(text) < 12_000 for text in texts)
+    assert "<h1" in texts[0]
+    assert "n00 " in texts[0], "the heading stays with what it announces"
+    assert re.findall(r"n\d\d ", "".join(texts)) == [f"n{i:02d} " for i in range(40)]
+    assert len(read_epub(target).body) == len(document.body)
+
+
+def test_a_stretch_under_the_larger_budget_stays_whole(tmp_path: Path) -> None:
+    """A reader starts a file on a new page, so a cut without a heading is a last resort."""
+    paragraphs = tuple(Paragraph(content=(Text(content="x" * 900),)) for _ in range(40))
+    target = tmp_path / "livro.epub"
+    EpubExporter().export(Document(body=paragraphs), target, EpubOptions(max_section_bytes=5_000))
+    assert len(_texts(target)) == 1
 
 
 def test_fixed_layout_declares_itself(tmp_path: Path, small: Document) -> None:
