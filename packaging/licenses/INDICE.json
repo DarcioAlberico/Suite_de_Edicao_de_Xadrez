@@ -1,6 +1,6 @@
 {
   "esquema": 1,
-  "gerado_em": "2026-10-12",
+  "gerado_em": "2026-12-31",
   "medido_com_bundle": "C:\\Python-Chess2\\Suite_de_Edicao_de_Xadrez\\dist\\Caissa",
   "comentario": [
     "Gerado por `packaging/coletar_licencas.py`. 'distribuicoes' lista TODA",
@@ -56,6 +56,19 @@
       ],
       "onde_no_bundle": [
         "chess"
+      ],
+      "origem": "bundle"
+    },
+    {
+      "distribuicao": "djvu-rs",
+      "versao": "0.43.0",
+      "versoes_por_variante": {},
+      "licenca": "MIT",
+      "arquivos": [
+        "djvu-rs/djvu-rs-LICENSE"
+      ],
+      "onde_no_bundle": [
+        "djvu_rs"
       ],
       "origem": "bundle"
     },

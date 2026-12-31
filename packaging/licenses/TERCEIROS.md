@@ -1,6 +1,6 @@
 # Avisos de terceiros - Caissa Studio
 
-Gerado em 2026-10-12 por `packaging/coletar_licencas.py`, a partir dos
+Gerado em 2026-12-31 por `packaging/coletar_licencas.py`, a partir dos
 metadados das distribuicoes instaladas -- nao de memoria.
 
 O binario do Caissa Studio e uma obra combinada sob **AGPL-3.0-or-later** (ver
@@ -20,6 +20,7 @@ uma esta nesta pasta, no caminho indicado.
 | Distribuicao | Versao | Licenca declarada | Onde | Texto |
 |---|---|---|---|---|
 | chess | 1.11.2 | GPL-3.0+ | `chess` | `chess/LICENSE.txt` |
+| djvu-rs | 0.43.0 | MIT | `djvu_rs` | `djvu-rs/djvu-rs-LICENSE` |
 | filelock | 3.32.3 | MIT | runtime (primeira execucao) | `filelock/LICENSE` |
 | fonttools | 4.64.0 | MIT | `fontTools` | `fonttools/LICENSE`, `fonttools/LICENSE.external` |
 | fsspec | 2026.7.0 | BSD-3-Clause | runtime (primeira execucao) | `fsspec/LICENSE` |

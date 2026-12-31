@@ -1,8 +1,8 @@
 {
   "variante": "padrao",
   "nome": "Caissa",
-  "mb": 297.8,
-  "arquivos": 1305,
+  "mb": 302.9,
+  "arquivos": 1313,
   "maiores": [
     {
       "nome": "cv2",
@@ -11,8 +11,8 @@
     },
     {
       "nome": "PyQt6",
-      "mb": 72.0,
-      "arquivos": 128
+      "mb": 72.7,
+      "arquivos": 131
     },
     {
       "nome": "pymupdf",
@@ -50,19 +50,19 @@
       "arquivos": 830
     },
     {
+      "nome": "djvu_rs",
+      "mb": 2.1,
+      "arquivos": 1
+    },
+    {
       "nome": "licenses",
       "mb": 0.8,
-      "arquivos": 99
+      "arquivos": 100
     },
     {
       "nome": "_tk_data",
       "mb": 0.8,
       "arquivos": 87
-    },
-    {
-      "nome": "fontTools",
-      "mb": 0.5,
-      "arquivos": 2
     }
   ],
   "instalador": {
@@ -70,8 +70,8 @@
     "ok": false
   },
   "teto_do_instalador_mb": 150.0,
-  "disco_livre_gb_antes": 17.77,
-  "disco_livre_gb_depois": 17.52,
-  "data": "2026-10-12",
+  "disco_livre_gb_antes": 27.63,
+  "disco_livre_gb_depois": 27.62,
+  "data": "2026-12-31",
   "interpretador": "3.11.9"
 }
