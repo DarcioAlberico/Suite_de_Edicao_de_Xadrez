@@ -667,8 +667,9 @@ def apply_diagram_decisions(imported: ImportResult, decisions: Any) -> ImportRes
                 fen=decision.fen,
                 recognition=recognition,
                 provenance=provenance,
-                stipulation="Brancas jogam" if decision.side == "w" else "Pretas jogam",
+                stipulation=_stipulation_after_decision(block.stipulation, decision.side),
                 side_to_move_indicator=True,
+                verified_by_human=True,
             )
         )
     if not applied:
@@ -678,6 +679,25 @@ def apply_diagram_decisions(imported: ImportResult, decisions: Any) -> ImportRes
         int(report.counters.get("diagram_decisions_applied", 0)) + applied
     )
     return ImportResult(document=replace(imported.document, body=tuple(body)), report=report)
+
+
+_SIDE_ONLY_STIPULATIONS: Final = frozenset({"brancas jogam", "pretas jogam"})
+"""What the importer writes when all it knows is whose move it is, casefolded."""
+
+
+def _stipulation_after_decision(current: str | None, side: str) -> str:
+    """The stipulation of a diagram the reviewer corrected after the import (passo A3).
+
+    ``"Brancas jogam"``/``"Pretas jogam"`` only restate the side to move, so they follow
+    the reviewer's side, as an empty stipulation takes it; anything that says more -- the
+    caption's ``"Mate em 2"`` -- is the book's demand and stays, as it does when the
+    importer applies the decision itself.
+    """
+    if current is not None:
+        said = " ".join(current.split()).rstrip(".").casefold()
+        if said and said not in _SIDE_ONLY_STIPULATIONS:
+            return current
+    return "Brancas jogam" if side == "w" else "Pretas jogam"
 
 
 def _stamp_selection(document: Document, indices: Sequence[int], page_count: int) -> Document:
