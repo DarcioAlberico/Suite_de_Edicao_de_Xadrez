@@ -46,6 +46,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..types import BBox, OcrResult, RegionKind
@@ -227,6 +228,11 @@ class LayoutConfig:
     #: ...but never on fewer than this many pages.  Two repetitions can be a
     #: coincidence; three is a pattern.
     min_repeats: int = 3
+    #: Share of the steps between consecutive bare numbers at one margin
+    #: position that must advance with the pages for it to hold the folio.
+    #: Sampled on the collection: 0,67 to 1,00 at real folios, 0,22 at the move
+    #: numbers a Chernev page prints in its bottom band.
+    folio_step_frac: float = 0.45
     #: A gutter must be at least this fraction of the page width.
     min_gutter_frac: float = 0.022
     #: Share of lines allowed to cross a candidate gutter (spanning headings).
@@ -322,6 +328,8 @@ class RunningFurnitureDetector:
         #: page width, rounded to a twentieth: a folio lives at one, two or
         #: three fixed positions across a book.
         self._folio_slots: Counter[int] = Counter()
+        #: The numbers seen at each position, with the page they were seen on.
+        self._folio_values: dict[int, list[tuple[int, int]]] = {}
         self._folio_positions: frozenset[int] = frozenset()
 
     @property
@@ -344,7 +352,11 @@ class RunningFurnitureDetector:
             if not text:
                 continue
             if is_page_number(text):
-                self._folio_slots[self._slot(line, page_box)] += 1
+                slot = self._slot(line, page_box)
+                self._folio_slots[slot] += 1
+                if digits := _DIGITS.search(text):
+                    self._folio_values.setdefault(slot, []).append(
+                        (self._pages, int(digits.group())))
             key = fingerprint(text)
             # Count a pattern once per page: a page listing the same running
             # head twice must not vote twice.
@@ -358,10 +370,26 @@ class RunningFurnitureDetector:
         self._repeated = frozenset(k for k, n in self._counts.items()
                                    if n >= threshold)
         self._folio_positions = frozenset(
-            slot for slot, n in self._folio_slots.items() if n >= threshold
+            slot for slot, n in self._folio_slots.items()
+            if n >= threshold and self._counts_pages(slot)
         )
         self._finalized = True
         return self._repeated
+
+    def _counts_pages(self, slot: int) -> bool:
+        """Whether the numbers at ``slot`` advance with the pages.
+
+        One per page, or two where a scanned page holds a spread.  Too few
+        numbers to tell (or Roman ones) are not held against the position.
+        """
+        seen = self._folio_values.get(slot, [])
+        steps = [(later[0] - earlier[0], later[1] - earlier[1])
+                 for earlier, later in pairwise(seen)
+                 if later[0] > earlier[0]]
+        if len(steps) < self.config.min_repeats:
+            return True
+        advancing = sum(1 for pages, numbers in steps if numbers in (pages, 2 * pages))
+        return advancing >= self.config.folio_step_frac * len(steps)
 
     @staticmethod
     def _slot(line: LayoutLine, page_box: BBox) -> int:

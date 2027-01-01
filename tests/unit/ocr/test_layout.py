@@ -297,6 +297,20 @@ def test_min_repeats_is_honoured():
     assert detector.finalize()
 
 
+@pytest.mark.parametrize(("numbers", "is_folio"), [
+    (range(40, 52), True),
+    (range(40, 64, 2), True),
+    ((25, 26, 30, 31, 8, 9, 22, 15, 41, 3, 17, 22), False),
+])
+def test_a_margin_number_is_a_folio_only_when_it_counts_the_pages(numbers, is_folio):
+    """Move numbers in the bottom band sit at one position too (the Chernev)."""
+    detector = RunningFurnitureDetector()
+    for number in numbers:
+        detector.observe([line(str(number), 50.0, 770.0)], PAGE)
+    kind = detector.classify(line("22", 50.0, 770.0), PAGE)
+    assert kind is (RegionKind.PAGE_NUMBER if is_folio else None)
+
+
 def test_a_footer_is_found_at_the_bottom():
     pages = []
     for n in range(6):
