@@ -193,6 +193,59 @@ def test_a_cancel_at_thirty_percent_keeps_thirty_percent_of_the_pages(pdf_file):
         import_pdf(path, PdfImportOptions(progress=progress, should_cancel=lambda: len(built) >= 3))
 
 
+def _book_with_alternating_heads() -> list[PageSpec]:
+    """Twelve two-column pages, the title on the even ones and the author on the odd."""
+    return [
+        two_column_page(
+            [f"Parágrafo {n}.1. {LOREM}"],
+            [f"Parágrafo {n}.2. {LOREM_EN}"],
+            running_head="Adriano Exemplo" if n % 2 else "Manual de Finais",
+            folio=n + 1,
+        )[0]
+        for n in range(12)
+    ]
+
+
+def test_a_few_pages_read_like_the_same_pages_of_the_whole_book(pdf_file):
+    path = pdf_file(_book_with_alternating_heads())
+    some = paragraphs_of(import_pdf(path, PdfImportOptions(pages=[5, 6])).document)
+    whole = paragraphs_of(import_pdf(path).document)
+    assert some
+    assert [t for t in whole if t in some] == some
+    assert not any("Manual de Finais" in t or "Adriano Exemplo" in t for t in some)
+
+    # Without the neighbours each head is seen once and stays in the text.
+    alone = paragraphs_of(import_pdf(path, PdfImportOptions(pages=[5, 6], survey_pages=0)).document)
+    assert any("Manual de Finais" in t for t in alone)
+
+
+def test_the_survey_takes_the_nearest_pages_and_builds_only_the_ones_asked_for(pdf_file):
+    path = pdf_file(_book_with_alternating_heads())
+    with open_pdf(path) as document:
+        importer = PdfImporter(document, PdfImportOptions(pages=[1, 9], survey_pages=6))
+        assert importer._survey_indices([1, 9]) == [0, 1, 2, 8, 9, 10]
+        assert importer._survey_indices(list(range(7))) == list(range(7))
+        assert [p.index for p in importer.run().report.pages] == [1, 9]
+
+
+def test_a_broken_neighbour_does_not_stop_the_pages_asked_for(pdf_file, monkeypatch):
+    from caissa.ingest.pdf import importer as module
+
+    path = pdf_file(_book_with_alternating_heads())
+    read = module.extract_page_text
+
+    def breaks_on_page_4(page, frame, **kwargs):
+        if frame.index == 3:
+            raise RuntimeError("página quebrada")
+        return read(page, frame, **kwargs)
+
+    monkeypatch.setattr(module, "extract_page_text", breaks_on_page_4)
+    result = import_pdf(path, PdfImportOptions(pages=[5, 6]))
+    assert [p.index for p in result.report.pages] == [5, 6]
+    with pytest.raises(RuntimeError):
+        import_pdf(path, PdfImportOptions(pages=[3]))
+
+
 def test_a_cancel_during_the_survey_returns_an_empty_document_marked_canceled(pdf_file):
     pages = [PageSpec().text(f"Página {i}.", 72, 100) for i in range(4)]
     path = pdf_file(pages)

@@ -6,7 +6,9 @@ Two passes over the pages, both streaming:
    can tell: which margin lines repeat (running heads and folios), the size
    most characters are set in (the body size), which fonts are bold by their
    ink, and the bare integers each page carries (for the printed folio).
-   Nothing from this pass is kept per page except a few numbers.
+   Nothing from this pass is kept per page except a few numbers.  An import of
+   a few pages surveys their neighbours too (``survey_pages``): three pages
+   cannot show what a book repeats.
 2. **Build.**  Read each page again, judge its text layer, find its diagrams,
    lay it out, and feed its rows to a :class:`ParagraphBuilder` that closes
    paragraphs across page breaks.  Figures and diagrams are slotted into the
@@ -313,6 +315,14 @@ class PdfImportOptions:
 
     #: Zero-based page indices to import; ``None`` for the whole book.
     pages: Sequence[int] | None = None
+    #: The survey looks at this many pages at least, taking the neighbours of
+    #: ``pages`` when those are fewer.  On three pages of the Caldeira the
+    #: running heads repeat once or twice and stayed in the text, where they
+    #: split the columns and swapped two diagrams.  At 40 the Gambit and the
+    #: Kasparian still missed the book's body size; at 160 the four books
+    #: measured read as with the whole book surveyed, for 2 to 6 s instead of
+    #: up to 40 s.  ``0`` surveys only ``pages``.
+    survey_pages: int = 160
     #: Language hint for the text-layer verdict (ISO 639, e.g. ``"por"``).
     lang: str = ""
     #: Locate (and, when possible, read) chess diagrams.
@@ -786,15 +796,35 @@ class PdfImporter:
 
     # -- pass 1 ------------------------------------------------------------ #
 
+    def _survey_indices(self, indices: Sequence[int]) -> list[int]:
+        """``indices``, plus the nearest other pages up to ``survey_pages``."""
+        wanted = set(indices)
+        missing = min(self.options.survey_pages, self.document.page_count) - len(wanted)
+        if not wanted or missing <= 0:
+            return list(indices)
+        others = (i for i in range(self.document.page_count) if i not in wanted)
+        nearest = sorted(others, key=lambda i: min(abs(i - w) for w in wanted))
+        return sorted([*wanted, *nearest[:missing]])
+
     def _survey(self, indices: Sequence[int]) -> None:
         total = len(indices)
-        for n, index in enumerate(indices):
+        wanted = set(indices)
+        surveyed = self._survey_indices(indices)
+        for n, index in enumerate(surveyed):
             self._check_cancel()
-            frame = self.document.frame(index)
-            with self.document.locked() as doc:
-                text = extract_page_text(
-                    doc[index], frame, mapper=self._mapper, with_images=False, with_rules=False
-                )
+            try:
+                frame = self.document.frame(index)
+                with self.document.locked() as doc:
+                    text = extract_page_text(
+                        doc[index], frame, mapper=self._mapper, with_images=False, with_rules=False
+                    )
+            except Exception:
+                # A broken page nobody asked for must not stop the ones asked for.
+                if index in wanted:
+                    raise
+                LOGGER.warning("Página vizinha %d ilegível no levantamento.", index + 1,
+                               exc_info=True)
+                continue
             page_box = BBox(0.0, 0.0, frame.width, frame.height)
             lines = [
                 LayoutLine(
@@ -814,7 +844,7 @@ class PdfImporter:
             if len(self._language_samples) < 40 and text.char_count > 200:
                 self._language_samples.append(text.text)
             if n % 20 == 0:
-                self._progress(n, 2 * total)
+                self._progress(n * total // len(surveyed), 2 * total)
         self.report.furniture_patterns = len(self._furniture.finalize())
         self._detect_languages()
         if self._size_weights:
@@ -824,8 +854,8 @@ class PdfImporter:
         # Figurine counters from the survey pass would double the build pass's.
         self._mapper.count = 0
         self._mapper.informator_count = 0
-        if self.options.detect_bold_by_ink and total >= 2:  # noqa: PLR2004 - needs two faces
-            self._bold_fonts = stroke_bold_fonts(self.document, list(indices))
+        if self.options.detect_bold_by_ink and len(surveyed) >= 2:  # noqa: PLR2004 - needs two faces
+            self._bold_fonts = stroke_bold_fonts(self.document, surveyed)
             self.report.bold_fonts = tuple(sorted(self._bold_fonts))
 
     def _detect_languages(self) -> None:
