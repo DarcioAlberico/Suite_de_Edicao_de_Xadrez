@@ -115,6 +115,10 @@ _SOMETHING_SAID: Final = re.compile(r"[^\W_]{2}|\d")
 #: Points between two blocks that print one caption: "Ceskoslovensky Sach,"
 #: and, in a block of its own, "1936" (Kasparian).
 _CAPTION_BREAK_PT: Final = 6.0
+#: A credit glued to the paragraph under it is centred on its board, to this
+#: many points, and this far inside the paragraph on both sides (Nunn).
+_CENTRED_PT: Final = 6.0
+_INSET_PT: Final = 5.0
 #: What tells running text from a caption: this many words, most of them
 #: lowercase, in a sentence that breaks across lines or closes with a stop.
 _MIN_PROSE_WORDS: Final = 6
@@ -1334,6 +1338,65 @@ def apply_page_stipulation(context: DiagramContext, demand: Stipulation | None) 
     return replace(context, stipulation=demand)
 
 
+def _credits_apart(
+    lines: Sequence[CaptionLine], boxes: Sequence[RectT], radius_pt: float
+) -> list[CaptionLine]:
+    """``lines`` with each credit glued to a paragraph in a group of its own.
+
+    The page reader joins "Budapest 1993", printed centred under the board,
+    to the paragraph that follows it.  Kept whole, the group is commentary and
+    the credit is lost to the prose.  A group that is all caption is left
+    alone: it may be the next board's, centred like this one's (Schiller).
+    """
+    groups: dict[int, list[CaptionLine]] = {}
+    for line in lines:
+        groups.setdefault(line.group_id, []).append(line)
+    apart: dict[int, CaptionLine] = {}
+    next_group = max(groups, default=0) + 1
+    for members in groups.values():
+        ordered = _in_reading_order(members)
+        near = [(relation[0], box) for box in boxes
+                if (relation := _relate(ordered[0].box, box)) is not None]
+        credit = _leading_credit(ordered, min(near)[1], radius_pt) if near else []
+        rest = ordered[len(credit):]
+        if not credit or not rest or _can_be_caption([(line, 0.0, "below") for line in rest]):
+            continue
+        words = sum(len(line.text.split()) for line in credit)
+        for line in credit:
+            apart[id(line)] = replace(line, group_id=next_group, block_words=words)
+        next_group += 1
+    return [apart.get(id(line), line) for line in lines]
+
+
+def _leading_credit(
+    ordered: Sequence[CaptionLine], box: RectT, radius_pt: float
+) -> list[CaptionLine]:
+    """The first lines of a group that are centred under ``box``, inside the rest.
+
+    None when they open with a bare number, which heads the *next* board's
+    caption, or when they are cut in the middle: "(Stellung nach / 5... Df7)".
+    """
+    if _BARE_INT.match(ordered[0].text):
+        return []
+    hull = _hull([line.box for line in ordered])
+    relation = _relate(ordered[0].box, box)
+    if relation is None or relation[1] != "below" or relation[0] > radius_pt:
+        return []
+    credit: list[CaptionLine] = []
+    for line in ordered:
+        x0, _, x1, _ = line.box
+        if (abs((x0 + x1) - (box[0] + box[2])) > 2 * _CENTRED_PT
+                or x0 - hull[0] < _INSET_PT or hull[2] - x1 < _INSET_PT
+                or _COMMENTARY_ON.match(line.text)):
+            break
+        credit.append(line)
+    text = " ".join(line.text for line in credit)
+    if (_MOVE_TEXT.search(text) or text.endswith(("-", "\xad"))
+            or text.count("(") > text.count(")")):
+        return []
+    return credit
+
+
 def page_contexts(
     page: PageText,
     boxes: Sequence[RectT],
@@ -1351,7 +1414,7 @@ def page_contexts(
     """
     if not boxes:
         return [], []
-    lines = caption_lines(page)
+    lines = _credits_apart(caption_lines(page), boxes, radius_pt)
     buckets = assign_lines_to_diagrams(lines, boxes, radius_pt=radius_pt)
     scope = page_scope_declaration(page)
     demand = page_stipulation(page)
