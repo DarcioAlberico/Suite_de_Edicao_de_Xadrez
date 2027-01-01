@@ -13,6 +13,7 @@ from caissa.ingest.pdf.paragraphs import (
     _append_row,
     _hyphen_wrap,
     _split_move,
+    _without_piece_bands,
     attach_outline,
     diagram_extents,
     finish_document,
@@ -21,7 +22,7 @@ from caissa.ingest.pdf.paragraphs import (
     promote_bold_headings,
     tag_captions,
 )
-from caissa.ingest.pdf.textlayer import TextSpan, extract_page_text
+from caissa.ingest.pdf.textlayer import TextLine, TextSpan, extract_page_text
 from caissa.ocr.types import RegionKind
 
 from .conftest import LOREM, PageSpec, lines_of, requires_pymupdf
@@ -367,3 +368,21 @@ def test_row_helpers():
     )
     assert row.starts_with_image
     assert row.ends_with_image
+
+
+def test_the_band_of_pieces_over_a_chapter_is_ornament():
+    """Caldeira p. 21: ``MWTVSZ`` in 60 points was the title of 24 chapters."""
+    def line(text, top, size):
+        box = (50.0, top, 350.0, top + size)
+        return TextLine(box=box, spans=(TextSpan(text=text, box=box, size=size),))
+
+    title = line("AS REGRAS DO JOGO", 130, 18)
+    prose = [line("O jogo de xadrez é disputado entre dois oponentes", 180 + 14 * i, 11)
+             for i in range(8)]
+    men = line("♚♛♜♝♞♟", 300, 11)
+    kept = _without_piece_bands([line("♚♛♜♝♞♟", 60, 60), title, *prose, men])
+    assert kept == [title, *prose, men], "a row of men in the text's own size stays"
+    halves = [line("♚ ♛ ♜", 60, 51), line("♝♞♟", 60, 51)]
+    assert _without_piece_bands([*halves, *prose]) == prose, "p. 122 prints it in two"
+    lone = [line("♚♛♜♝♞♟", 60, 60)]
+    assert _without_piece_bands(lone) == lone
