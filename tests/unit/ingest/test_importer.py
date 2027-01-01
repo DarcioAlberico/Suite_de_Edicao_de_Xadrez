@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -316,6 +317,63 @@ def test_a_table_of_short_cells_is_read_row_by_row(pdf_file):
         spec.text("New York 1957 Rxe6 Rxe6 330", COLUMN_RIGHT, 90.0 + 20 * i, size=BODY_SIZE)
     text = " ".join(paragraphs_of(import_pdf(pdf_file([spec])).document))
     assert text.index("269 Fischer") < text.index("New York") < text.index("270 Fischer")
+
+
+def _answers(numbers, texts, *, title=""):
+    """Rows of ``numbers`` side by side, each followed by its answer."""
+    spec = PageSpec()
+    if title:
+        spec.text(title, 200.0, 60.0, size=18.0)
+    for i, row in enumerate(numbers):
+        for number, x in zip(row, (72.0, 320.0), strict=True):
+            spec.text(str(number), x, 120.0 + 16 * i, size=BODY_SIZE)
+            spec.text(texts(number), x + 50, 120.0 + 16 * i, size=BODY_SIZE)
+    return spec
+
+
+def test_numbered_answers_in_two_halves_are_read_one_half_after_the_other(pdf_file):
+    """Caldeira pp. 185 and 186: 52-81 and then 82-106, each number apart from its answer."""
+    spec = _answers([(52 + i, 77 + i) for i in range(25)], "Sim. Qf{}# ganha logo.".format,
+                    title="RESPOSTAS DOS TESTES")
+    text = " ".join(paragraphs_of(import_pdf(pdf_file([spec])).document))
+    assert text.index("RESPOSTAS") < text.index("Qf52#")
+    assert re.findall(r"Qf(\d+)#", text) == [str(n) for n in range(52, 102)]
+
+
+def test_each_numbered_answer_is_one_paragraph(pdf_file):
+    """Caldeira p. 185: ``27 Pode tomar a torre que o / ataca.`` broke in two."""
+    spec = _answers([(52 + 2 * i, 76 + 2 * i) for i in range(12)], "Sim, toma {} com a".format)
+    for item in list(spec.items):
+        item.y = 2 * item.y - 120.0  # room for the second line of the answer
+        if item.text.startswith("Sim"):
+            spec.text("dama.", item.x, item.y + 14, size=BODY_SIZE)
+    answers = paragraphs_of(import_pdf(pdf_file([spec])).document)
+    assert answers == [f"{n} Sim, toma {n} com a dama." for n in range(52, 100, 2)]
+
+
+def test_a_table_whose_numbers_do_not_run_on_is_read_row_by_row(pdf_file):
+    """Number, player, year: the second column of numbers does not continue the first."""
+    spec = _answers([(1 + i, 1950 - i) for i in range(25)], "n{} campeonato local".format)
+    text = " ".join(paragraphs_of(import_pdf(pdf_file([spec])).document))
+    assert re.findall(r"n(\d+)", text)[:4] == ["1", "1950", "2", "1949"]
+
+
+def test_the_page_numbers_of_a_table_of_contents_are_not_a_second_half():
+    from caissa.ingest.pdf.paragraphs import _numbered_halves
+    from caissa.ocr.layout.analyze import LayoutInput, LayoutLine, analyze_page
+    from caissa.ocr.types import BBox
+
+    def halves(*columns):
+        lines = [LayoutLine(BBox(x, 80.0 + 16 * i, 8.0 * len(cell(i)), 11.0), cell(i))
+                 for x, cell in columns for i in range(20)]
+        layout = analyze_page(LayoutInput(BBox(0.0, 0.0, 595.0, 842.0), tuple(lines)))
+        assert layout.column_count == len(columns)
+        return len(_numbered_halves(layout))
+
+    chapter, title = (60.0, lambda i: str(1 + i)), (110.0, lambda i: "Lasker e Tal")
+    assert halves(chapter, title, (400.0, lambda i: str(30 + 9 * i))) == 0
+    assert halves(chapter, title, (320.0, lambda i: str(21 + i)),
+                  (370.0, lambda i: "Karpov e Spassky")) == 2
 
 
 @pytest.mark.parametrize(("gap", "real"), [(1.0, False), (14.0, True)])
