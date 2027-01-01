@@ -84,6 +84,15 @@ def test_a_face_that_draws_the_pieces_on_signs_is_translated_sign_by_sign():
     assert not mapper.is_figurine("MinionPro-Regular"), "a pound sign in the prose stays one"
 
 
+def test_the_capture_and_the_mate_of_the_skak_face_are_translated():
+    """Polgar p. 986: the layer reads ``2.NXg7m`` where the page prints ``2.♘×g7#``."""
+    mapper = FigurineMapper()
+    assert mapper.map_text("NX", "ABCDEF+SkakNew-Figurine") == "♘x"
+    assert mapper.map_text("m", "SkakNew-Figurine-Bold") == "#"
+    assert mapper.count == 1, "only a piece is a figurine"
+    assert not mapper.is_figurine("SkakNew-Diagram")
+
+
 def test_figurine_font_recognition_excludes_chessboard():
     mapper = FigurineMapper(extra_fonts=("MinhaFonte",))
     assert mapper.is_figurine("SemFigBold")

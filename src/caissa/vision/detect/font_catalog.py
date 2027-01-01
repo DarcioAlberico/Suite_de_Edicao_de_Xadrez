@@ -61,6 +61,7 @@ __all__ = [
     "FAMILIES",
     "normalize_font_name",
     "normalize_char",
+    "figurine_signs",
     "lookup_family",
     "looks_like_chess_font",
     "family_by_key",
@@ -367,6 +368,24 @@ _FIGURINE_SAN = LayoutSpec(
     neutral_white="",
     neutral_black="",
 )
+
+#: Inline faces that draw their own sign on other characters, and each sign as
+#: the page shows it.  The layer of Caldeira, *Para ensinar e aprender xadrez*,
+#: reads ``1.£c6`` where the page prints ``1.♕c6``; the ``skak`` package of
+#: LaTeX keeps the capture on ``X`` and the mate on ``m``, and the Polgar reads
+#: ``1.RXc6m``.
+_FIGURINE_SIGNS: Final[tuple[tuple[re.Pattern[str], dict[int, str]], ...]] = (
+    (re.compile(r"spariesfig", re.IGNORECASE), str.maketrans("¢£¦¥¤§", "♔♕♖♗♘♙")),
+    (
+        re.compile(r"skaknew-?figurine", re.IGNORECASE),
+        str.maketrans("KQRBNPXm", "♔♕♖♗♘♙x#"),
+    ),
+)
+
+
+def figurine_signs(font: str) -> dict[int, str] | None:
+    """What each character of an inline chess face draws, where it is not itself."""
+    return next((signs for face, signs in _FIGURINE_SIGNS if face.search(font)), None)
 
 
 # --------------------------------------------------------------------------

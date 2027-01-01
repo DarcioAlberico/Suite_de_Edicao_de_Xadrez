@@ -70,6 +70,7 @@ from caissa.ocr.layout.analyze import (
     PageLayout,
     RunningFurnitureDetector,
     analyze_page,
+    is_score_row,
 )
 from caissa.ocr.types import BBox, RegionKind
 
@@ -136,6 +137,8 @@ _RUN_ON_LINES: Final = 2
 _RUN_ON_GAP: Final = 0.2
 #: The number of an item of a list, alone in its cell: ``52``, ``52.``.
 _ITEM_NUMBER: Final = re.compile(r"(\d{1,4})\.?")
+#: The same with the item after it: the answer sheet of the Schiller has none.
+_ITEM_HEAD: Final = re.compile(r"\s*(\d{1,4})\.?\s+\S")
 #: Fewer numbers than this under each other are not a column of them.
 _MIN_ITEMS: Final = 3
 
@@ -389,6 +392,39 @@ def _baseline(line: TextLine) -> float:
     return _median(baselines, line.box[3])
 
 
+@dataclass(slots=True)
+class _Group:
+    """The fragments of one printed line, while they are gathered."""
+
+    column: int
+    kind: RegionKind
+    baseline: float
+    members: list[tuple[int, TextLine]]
+
+    @property
+    def text(self) -> str:
+        cells = sorted((line for _, line in self.members), key=lambda line: line.box[0])
+        return " ".join(line.text.strip() for line in cells)
+
+
+def _join_score_cells(groups: list[_Group], tol: float) -> None:
+    """One row out of the cells of a score that were given different kinds.
+
+    A scanned layer draws their boxes at different heights, and the taller
+    passed for a heading: the Kmoch had ``Pf3xd4 Pd7—c5`` as a title, and the
+    ``10.`` of the same line in the paragraph after it.
+    """
+    for a in groups[:]:
+        for b in groups[groups.index(a) + 1 :] if a in groups else ():
+            if a.column != b.column or a.kind is b.kind or abs(a.baseline - b.baseline) > tol:
+                continue
+            left, right = sorted((a, b), key=lambda g: min(ln.box[0] for _, ln in g.members))
+            if is_score_row(left.text, right.text):
+                a.members += b.members
+                a.kind = RegionKind.PARAGRAPH
+                groups.remove(b)
+
+
 def _build_rows(
     lines: Sequence[TextLine],
     layout: PageLayout,
@@ -421,7 +457,7 @@ def _build_rows(
     heights = [ln.box[3] - ln.box[1] for ln in lines if ln.box[3] > ln.box[1]]
     tol = max(2.0, config.row_tolerance * _median(heights, 10.0))
 
-    groups: list[tuple[int, RegionKind, float, list[tuple[int, TextLine]]]] = []
+    groups: list[_Group] = []
     for i in layout.order:
         line = lines[i]
         kind = layout.kinds[i]
@@ -433,14 +469,20 @@ def _build_rows(
         column = 0 if single_column else column_of.get(i, -1)
         baseline = _baseline(line)
         for group in groups:
-            if group[0] == column and group[1] is kind and abs(group[2] - baseline) <= tol:
-                group[3].append((i, line))
+            if (
+                group.column == column
+                and group.kind is kind
+                and abs(group.baseline - baseline) <= tol
+            ):
+                group.members.append((i, line))
                 break
         else:
-            groups.append((column, kind, baseline, [(i, line)]))
+            groups.append(_Group(column, kind, baseline, [(i, line)]))
 
+    _join_score_cells(groups, tol)
     rows: list[Row] = []
-    for column, kind, _, members in groups:
+    for group in groups:
+        column, kind, members = group.column, group.kind, group.members
         fragments: list[tuple[float, TextLine | ImagePlacement]] = []
         blocks: set[int] = set()
         box = members[0][1].box
@@ -590,6 +632,31 @@ def _numbered_halves(layout: PageLayout) -> tuple[BBox, ...]:
     return tuple(halves)
 
 
+def _numbers_run_down(layout: PageLayout) -> bool:
+    """Do the lines open with numbers that go down one column and on in the next?
+
+    Polgar p. 1005: ``1461 1...♕e1+`` down to 1486, and 1487 at the head of the
+    second column.  The lines are as short as the cells of a table, and read
+    across they gave 1461, 1487, 1462.
+    """
+    last = 0
+    for column in layout.columns:
+        lines = sorted((layout.lines[i] for i in column.line_indices), key=lambda ln: ln.box.cy)
+        heads: list[LayoutLine] = []  # the first fragment of each printed line
+        for line in lines:
+            if not heads or line.box.cy - heads[-1].box.cy > 0.5 * line.box.h:
+                heads.append(line)
+            elif line.box.x0 < heads[-1].box.x0:
+                heads[-1] = line
+        numbers = [int(m[1]) for ln in heads if (m := _ITEM_HEAD.match(ln.text))]
+        if len(numbers) < max(_MIN_ITEMS, 0.8 * len(heads)):
+            return False
+        if any(b <= a for a, b in pairwise([last, *numbers])):
+            return False
+        last = numbers[-1]
+    return True
+
+
 def _columns_are_real(
     layout: PageLayout, config: ParagraphConfig, boards: Sequence[BBox] = ()
 ) -> bool:
@@ -623,6 +690,8 @@ def _columns_are_real(
     """
     if _fragments_across(layout) >= _RUN_ON_LINES:
         return False
+    if _numbers_run_down(layout):
+        return True
     in_column = 0
     text_x0 = min((line.box.x0 for line in layout.lines if line.text.strip()), default=0.0)
     text_x1 = max((line.box.x1 for line in layout.lines if line.text.strip()), default=0.0)

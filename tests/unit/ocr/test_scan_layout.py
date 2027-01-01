@@ -362,11 +362,17 @@ def test_a_table_of_three_bands_is_not_split():
                        config=ScanLayoutConfig(max_columns=3, min_band_chars=3)) is not None
 
 
-def test_the_two_bands_of_a_move_list_are_not_columns():
+@pytest.mark.parametrize(("rows", "with_short_bands"), [
+    # The column detector knows a score by itself (``is_score_row``).
+    ([("27...", "Bd8"), ("28 Nf2", "Bh4!"), ("29 Ree2", "Qe7"), ("30 Kh1", "Rf8"),
+      ("31 Qd3", "g5"), ("32 Nd1", "Rf7")], None),
+    # Any other pair of short bands is stopped by ``min_band_chars`` alone.
+    ([("Fine", "Euwe"), ("Keres", "Landau"), ("Becker", "Prins"), ("Maroczy", "Tartakower"),
+      ("Spielmann", "Grunfeld"), ("Bogoljubow", "Doesburgh")], 2),
+])
+def test_the_two_bands_of_a_move_list_are_not_columns(rows, with_short_bands):
     """``28 ♘f2 | ♗h4!``: White's moves and Black's in two aligned bands with a clean
     gutter -- reading band by band would put every White move before every Black one."""
-    rows = [("27...", "Bd8"), ("28 Nf2", "Bh4!"), ("29 Ree2", "Qe7"), ("30 Kh1", "Rf8"),
-            ("31 Qd3", "g5"), ("32 Nd1", "Rf7")]
     lines = []
     for n, (a, b) in enumerate(rows):
         y = 40.0 + n * (LINE_H + 20.0)
@@ -375,8 +381,9 @@ def test_the_two_bands_of_a_move_list_are_not_columns():
                         region_kind=RegionKind.PAGE, duration_s=0.1)
     assert len(find_gutters(reading.lines)) == 1
     assert scan_layout(reading, page_box=BBox(0.0, 0.0, 600.0, 400.0)) is None
-    assert scan_layout(reading, page_box=BBox(0.0, 0.0, 600.0, 400.0),
-                       config=ScanLayoutConfig(min_band_chars=3)) is not None
+    short = scan_layout(reading, page_box=BBox(0.0, 0.0, 600.0, 400.0),
+                        config=ScanLayoutConfig(min_band_chars=3))
+    assert (short and len(short.layout.columns)) == with_short_bands
 
 
 def test_the_other_engines_candidates_are_sliced_by_word_not_by_line():

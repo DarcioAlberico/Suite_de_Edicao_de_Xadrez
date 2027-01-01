@@ -319,6 +319,29 @@ def test_a_table_of_short_cells_is_read_row_by_row(pdf_file):
     assert text.index("269 Fischer") < text.index("New York") < text.index("270 Fischer")
 
 
+def test_a_number_and_its_moves_are_one_row_though_one_passes_for_a_heading(pdf_file):
+    """Kmoch, Zandvoort 1936, p. 23: ``Pf3xd4 Pd7—c5`` in a taller box than its ``10.``."""
+    spec = PageSpec()
+    for i in range(12):
+        spec.text("De opening is bekend en beide spelers volgen haar.", 72.0, 90.0 + 16 * i,
+                  size=BODY_SIZE)
+    spec.text("10.", 90.0, 300.0, size=BODY_SIZE)
+    spec.text("Pf3xd4 Pd7-c5", 120.0, 300.0, size=1.4 * BODY_SIZE)
+    assert any("10. Pf3xd4 Pd7-c5" in p for p in paragraphs_of(
+        import_pdf(pdf_file([spec])).document))
+
+
+@pytest.mark.parametrize(("right", "first"), [(1481, [1461, 1462]), (1461, [1461, 1461])])
+def test_short_lines_whose_numbers_run_on_are_read_down_the_columns(pdf_file, right, first):
+    """Polgar p. 1005: 1461-1486 beside 1487-1512; the same numbers twice are a table."""
+    spec = PageSpec()
+    for i in range(20):
+        spec.text(f"{1461 + i} 1.Qh8", COLUMN_LEFT, 90.0 + 20 * i, size=BODY_SIZE)
+        spec.text(f"{right + i} 1.Nc3", COLUMN_RIGHT, 90.0 + 20 * i, size=BODY_SIZE)
+    text = " ".join(paragraphs_of(import_pdf(pdf_file([spec])).document))
+    assert [int(n) for n in re.findall(r"\b14\d\d\b", text)][:2] == first
+
+
 def _answers(numbers, texts, *, title=""):
     """Rows of ``numbers`` side by side, each followed by its answer."""
     spec = PageSpec()
