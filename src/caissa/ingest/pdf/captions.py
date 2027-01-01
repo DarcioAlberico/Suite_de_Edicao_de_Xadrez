@@ -104,6 +104,23 @@ _NEIGHBOUR_DELTAS: Final = (1, -1, 2, -2)
 _SAME_COLUMN_TOLERANCE: Final = 24.0
 _MAX_EXERCISE_NUMBER: Final = 10000
 
+#: A number before a name or a second number is a label, not a move:
+#: ``№123. Anand``, ``Diagrama 5. Jogam``, ``Ex 7.5``.
+_NUMBERED_LABEL: Final = re.compile(r"\d+\s*\.\s*(?=[A-ZÀ-ÞЀ-Я][a-zß-ÿа-я]{2}|\d)")
+#: "(214): Suppose that White moves first": the commentary on diagram 214,
+#: often printed right under its caption (Nunn).
+_COMMENTARY_ON: Final = re.compile(r"^\(\d{1,4}\)\s*:")
+#: A word or a digit: a stray ``*`` or ``m`` read off the border is no caption.
+_SOMETHING_SAID: Final = re.compile(r"[^\W_]{2}|\d")
+#: Points between two blocks that print one caption: "Ceskoslovensky Sach,"
+#: and, in a block of its own, "1936" (Kasparian).
+_CAPTION_BREAK_PT: Final = 6.0
+#: What tells running text from a caption: this many words, most of them
+#: lowercase, in a sentence that breaks across lines or closes with a stop.
+_MIN_PROSE_WORDS: Final = 6
+_PROSE_LOWERCASE: Final = 0.6
+_WORD: Final = re.compile(r"[^\W\d_]{2,}")
+
 _DASHES: Final = "‐‑‒–—―−"
 
 
@@ -595,6 +612,14 @@ def _keep_band(
     return kept
 
 
+def _without_commentary(kept: Sequence[_Kept], columns: Sequence[int]) -> list[int]:
+    """The column labels, a commentary "(214): ..." and what follows it set apart."""
+    starts = {label: box[1] for (text, box, _), label in zip(kept, columns, strict=True)
+              if _COMMENTARY_ON.match(text)}
+    return [label if box[1] < starts.get(label, math.inf) else -1 - label
+            for (_, box, _), label in zip(kept, columns, strict=True)]
+
+
 def caption_lines(page: PageText, *, margin: bool = False) -> list[CaptionLine]:
     """The page's lines as caption candidates, body or margin band.
 
@@ -639,7 +664,7 @@ def caption_lines(page: PageText, *, margin: bool = False) -> list[CaptionLine]:
     for block_words, kept in kept_blocks:
         if not kept:
             continue
-        columns = _split_into_columns([box for _, box, _ in kept])
+        columns = _without_commentary(kept, _split_into_columns([box for _, box, _ in kept]))
         group_ids = {label: next_group + k for k, label in enumerate(dict.fromkeys(columns))}
         next_group += len(group_ids)
         for (text, box, confidence), label in zip(kept, columns, strict=True):
@@ -737,11 +762,52 @@ def _can_be_caption(matched: _GroupMatch) -> bool:
     (``♕b3+! 4.♕xb3 axb3+`` continuing from the previous page, Dvoretsky
     p. 207) is context, never the caption -- with it eligible, the real
     caption ``16-43`` printed under the board lost the claim on distance.
+    Neither is the short paragraph that introduces the board (Nunn, *Pawnless
+    Endings*), whose printed caption is the credit below.
     """
     lines = [line for line, _, _ in matched]
     if not lines or not all(line.is_caption_like for line in lines):
         return False
-    return not any(_MOVE_TEXT.search(_strip_number_prefix(line.text)) for line in lines)
+    if not any(_SOMETHING_SAID.search(line.text) or _match_side_symbol(line.text)
+               for line in lines):
+        return False
+    if any(_MOVE_TEXT.search(_NUMBERED_LABEL.sub("", _strip_number_prefix(line.text)))
+           for line in lines):
+        return False
+    return not _is_prose(lines)
+
+
+def _is_prose(lines: Sequence[CaptionLine]) -> bool:
+    """Is this group a piece of a paragraph rather than a caption?
+
+    A declaration ("White to play / and win") is a caption however it reads.
+    """
+    texts = [line.text for line in _in_reading_order(lines)]
+    if _COMMENTARY_ON.match(texts[0]):
+        return True
+    joined = " ".join(texts)
+    words = _WORD.findall(joined)
+    if len(words) < _MIN_PROSE_WORDS:
+        return False
+    if sum(word[0].islower() for word in words) < _PROSE_LOWERCASE * len(words):
+        return False
+    if _match_side(fold(joined)) is not None or parse_stipulation(joined) is not None:
+        return False
+    return (texts[-1].endswith((".", ":"))
+            or any(text.endswith("-") for text in texts)
+            or any(text[0].islower() for text in texts))
+
+
+def _in_reading_order(lines: Sequence[CaptionLine]) -> list[CaptionLine]:
+    """Top to bottom, and left to right within a row."""
+    rows: list[list[CaptionLine]] = []
+    for line in sorted(lines, key=lambda item: item.box[1] + item.box[3]):
+        middle = (line.box[1] + line.box[3]) / 2
+        if rows and middle < rows[-1][0].box[3]:
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+    return [line for row in rows for line in sorted(row, key=lambda item: item.box[0])]
 
 
 def dominant_placement(
@@ -776,6 +842,47 @@ def dominant_placement(
     return min(scores.items(), key=lambda item: (-item[1][0], item[1][1]))[0]
 
 
+def _is_beside(matched: _GroupMatch, box: RectT) -> bool:
+    """Above or below the board, were it only touching its edge."""
+    hull = _hull([line.box for line, _, _ in matched])
+    middle = (hull[1] + hull[3]) / 2
+    return _match_placement(matched) in ("above", "below") or (
+        _match_placement(matched) == "overlapping" and not box[1] <= middle <= box[3])
+
+
+def _rest_of_caption(
+    group_id: int,
+    index: int,
+    matches: Mapping[tuple[int, int], _GroupMatch],
+    taken: set[int],
+) -> list[int]:
+    """The unclaimed blocks that continue, line after line, the one claimed."""
+    side = _match_placement(matches[(group_id, index)])
+    boxes = [line.box for line, _, _ in matches[(group_id, index)]]
+    found: list[int] = []
+    for _, other in sorted(
+        (_match_distance(matched), other)
+        for (other, at), matched in matches.items()
+        if at == index and other not in taken
+        and _match_placement(matched) == side and _can_be_caption(matched)
+    ):
+        ours = _hull(boxes)
+        theirs = _hull([line.box for line, _, _ in matches[(other, index)]])
+        gap = max(theirs[1] - ours[3], ours[1] - theirs[3])
+        nearest = min(_match_distance(matched) for (group, _), matched in matches.items()
+                      if group == other)
+        if (gap <= _CAPTION_BREAK_PT and nearest == _match_distance(matches[(other, index)])
+                and _axis_overlap(ours[0], ours[2], theirs[0], theirs[2]) > 0.0):
+            found.append(other)
+            boxes.append(theirs)
+    return found
+
+
+def _hull(boxes: Sequence[RectT]) -> RectT:
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
 def assign_lines_to_diagrams(
     lines: Sequence[CaptionLine],
     boxes: Sequence[RectT],
@@ -788,7 +895,8 @@ def assign_lines_to_diagrams(
     (``Schiller``: distributed line by line, the ``6`` of the lower diagram's
     caption falls 15 pt from the upper diagram and the upper one, whose
     caption says ``5``, comes out numbered 6).  Each diagram takes the nearest
-    group on the dominant side and a group serves one diagram; what is left
+    group on the dominant side and a group serves one diagram; a diagram with
+    none takes the nearest left over on the other side; what is left
     goes to the nearest diagram as context, not caption.
     """
     buckets: list[list[NearbyLine]] = [[] for _ in boxes]
@@ -809,11 +917,24 @@ def assign_lines_to_diagrams(
             continue
         primary_of[index] = group_id
         taken.add(group_id)
+    # A diagram left with none takes what nobody claimed, on either side: one
+    # "White to play and win" under three boards serves only the first, and
+    # the others have their own caption above (Kasparian).
+    for _, index, group_id in sorted(
+        (_match_distance(matched), index, group_id)
+        for (group_id, index), matched in matches.items()
+        if _is_beside(matched, boxes[index]) and _can_be_caption(matched)
+    ):
+        if index not in primary_of and group_id not in taken:
+            primary_of[index] = group_id
+            taken.add(group_id)
     for index, group_id in primary_of.items():
-        buckets[index].extend(
-            NearbyLine(line=line, distance=distance, placement=placement, primary=True)
-            for line, distance, placement in matches[(group_id, index)]
-        )
+        for member in (group_id, *_rest_of_caption(group_id, index, matches, taken)):
+            taken.add(member)
+            buckets[index].extend(
+                NearbyLine(line=line, distance=distance, placement=placement, primary=True)
+                for line, distance, placement in matches[(member, index)]
+            )
     for group_id in group_ids:
         if group_id in taken:
             continue
@@ -1137,8 +1258,9 @@ def context_from_lines(
 
     A paragraph line enters the caption (the exercise commentary is what the
     reader wants) but faces the stricter bar for structured data.  When no
-    line was marked primary (no dominant side found), all count as such: one
-    tier is better than none.
+    line was marked primary (no dominant side found), all count as such for
+    the data: one tier is better than none.  The printed caption is only what
+    was claimed, in reading order; the rest is still in the page's prose.
     """
     if not nearby:
         return DiagramContext()
@@ -1151,7 +1273,9 @@ def context_from_lines(
             (i for i in nearby if i.placement == "below"), key=lambda i: i.line.box[1]
         )
     ]
-    return _parse_lines(
+    printed = _in_reading_order(
+        [item.line for item in nearby if item.primary and item.line.is_caption_like])
+    context = _parse_lines(
         [
             _ParsedLine(
                 text=item.text,
@@ -1165,6 +1289,7 @@ def context_from_lines(
         page_number=page_number,
         below=below,
     )
+    return replace(context, caption_primary="\n".join(line.text for line in printed))
 
 
 def page_scope_declaration(page: PageText) -> PageScope | None:

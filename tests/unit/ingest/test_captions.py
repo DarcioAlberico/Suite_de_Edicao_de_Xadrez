@@ -192,6 +192,75 @@ def test_a_group_within_reach_comes_whole():
     assert context.side_to_move is True
 
 
+def _captions(boxes, *blocks) -> list[str]:
+    """What each board prints, from blocks of ``(text, box)`` lines."""
+    lines = [_line(text, box, block) for block, rows in enumerate(blocks) for text, box in rows]
+    contexts, _ = page_contexts(_page(lines), boxes)
+    return [context.caption_primary for context in contexts]
+
+
+_BOARD = (50.0, 200.0, 180.0, 330.0)
+
+
+def test_the_paragraph_above_a_board_is_not_its_caption():
+    """Nunn, *Pawnless Endings*: the prose introduces the board, the credit is below."""
+    prose = [("Finally, the longest win in the ending", (50.0, 170.0, 180.0, 180.0)),
+             ("of queen and bishop against queen:", (50.0, 182.0, 180.0, 192.0))]
+    credit = [("Averbakh, 1958", (80.0, 345.0, 150.0, 355.0))]
+    assert _captions([_BOARD], prose, credit) == ["Averbakh, 1958"]
+    assert _captions([_BOARD], prose) == [""]
+
+
+def test_a_declaration_is_a_caption_however_it_reads():
+    rows = [("it is now white to move and", (50.0, 335.0, 180.0, 345.0)),
+            ("he wins by a quiet move.", (50.0, 347.0, 180.0, 357.0))]
+    assert _captions([_BOARD], rows) == ["it is now white to move and\nhe wins by a quiet move."]
+
+
+def test_a_caption_above_keeps_its_reading_order():
+    """Nearest first put the year before the number (Schiller)."""
+    rows = [("438", (100.0, 160.0, 120.0, 170.0)),
+            ("Unzicker-Antoshin", (70.0, 172.0, 150.0, 182.0)),
+            ("Sochi, 1965", (80.0, 184.0, 140.0, 194.0))]
+    assert _captions([_BOARD], rows) == ["438\nUnzicker-Antoshin\nSochi, 1965"]
+
+
+def test_a_caption_printed_in_two_blocks_is_joined():
+    assert _captions(
+        [_BOARD],
+        [("1991. F. Prokop", (60.0, 168.0, 170.0, 178.0))],
+        [("1936", (100.0, 181.0, 130.0, 191.0))],
+    ) == ["1991. F. Prokop\n1936"]
+
+
+def test_the_commentary_under_a_caption_stays_in_the_text():
+    rows = [("Averbakh, 1955", (60.0, 335.0, 170.0, 345.0)),
+            ("(318): Black draws by", (50.0, 347.0, 180.0, 357.0)),
+            ("keeping his king near.", (50.0, 359.0, 180.0, 369.0))]
+    assert _captions([_BOARD], rows) == ["Averbakh, 1955"]
+
+
+def test_a_board_left_without_caption_takes_the_one_on_the_other_side():
+    """One "White to play and win" under three boards serves only one (Kasparian)."""
+    boards = [(x, 200.0, x + 100.0, 300.0) for x in (50.0, 200.0, 350.0)]
+    above = [[(f"{n}. H. Rinck", (b[0], 180.0, b[2], 190.0))]
+             for n, b in zip((597, 598, 599), boards, strict=True)]
+    below = [("White to play and win", (50.0, 303.0, 450.0, 313.0))]
+    captions = _captions(boards, *above, below)
+    assert sorted(captions)[:2] == ["598. H. Rinck", "599. H. Rinck"]
+
+
+@pytest.mark.parametrize("text", ["Diagrama 5. Jogam as pretas", "№!123. Anand - Rublevsky",
+                                  "Ex 7.5"])
+def test_a_numbered_label_is_not_a_move(text):
+    assert _captions([_BOARD], [(text, (50.0, 335.0, 180.0, 345.0))]) == [text]
+
+
+@pytest.mark.parametrize("text", ["12.Nf3 d5", "*", "m"])
+def test_moves_and_stray_marks_are_no_caption(text):
+    assert _captions([_BOARD], [(text, (50.0, 335.0, 180.0, 345.0))]) == [""]
+
+
 def test_dominant_placement_none_without_candidates():
     assert dominant_placement([], {}, 1) is None
 
