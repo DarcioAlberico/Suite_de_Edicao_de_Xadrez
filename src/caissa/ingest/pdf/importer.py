@@ -58,7 +58,13 @@ from pathlib import Path
 from typing import Any, Final
 
 from caissa.core.atomic import write_text_atomically
-from caissa.core.chess.notation_tables import FIGURINE_BLACK, FIGURINE_WHITE, FigurineSet, PieceType
+from caissa.core.chess.notation_tables import (
+    FIGURINE_BLACK,
+    FIGURINE_WHITE,
+    FigurineSet,
+    MoveRenderStyle,
+    PieceType,
+)
 from caissa.core.model import (
     Block,
     ConfidenceBand,
@@ -95,7 +101,7 @@ from caissa.core.model import (
     Text,
     VerticalAlign,
 )
-from caissa.core.model.document import Contributor, ContributorRole
+from caissa.core.model.document import Contributor, ContributorRole, DocumentSettings
 from caissa.ingest.pdf.captions import (
     DiagramContext,
     bare_integers,
@@ -1522,6 +1528,7 @@ class PdfImporter:
             styles=_stylesheet(self.report.body_size),
             resources=tuple(self._resources),
             body=tuple(body),
+            settings=_settings(body),
         )
 
     def _metadata(self) -> DocumentMetadata:
@@ -2021,6 +2028,16 @@ def _run_props(span: TextSpan) -> RunProps:
         italic=True if span.italic else None,
         vertical_align=VerticalAlign.SUPERSCRIPT if span.superscript else None,
     )
+
+
+def _settings(body: Sequence[Block]) -> DocumentSettings:
+    """A book whose games are printed in figurines is exported in them."""
+    for block in body:
+        if isinstance(block, GameScore) and block.render.render is MoveRenderStyle.FIGURINE:
+            return DocumentSettings(
+                move_render=block.render.render, figurine_set=block.render.figurine_set
+            )
+    return DocumentSettings()
 
 
 _WHITE_GLYPHS: Final[frozenset[str]] = frozenset(FIGURINE_WHITE.values())

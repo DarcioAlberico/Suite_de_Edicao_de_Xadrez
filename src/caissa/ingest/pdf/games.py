@@ -18,7 +18,8 @@ What stays a paragraph (R2.4: nothing is lost, nothing invented):
 * the words and the variations around the main line: the trunk becomes
   moves, the rest of the paragraph text is kept as the first move's
   ``comment_before`` when it precedes the trunk and as ``comment_after`` of
-  the last move otherwise — verbatim, so the reader loses no sentence.
+  the move it is printed after otherwise — verbatim, so the reader loses no
+  sentence and finds each one where the page has it.
 
 Composes :mod:`caissa.notation` (the tolerant analyser that came from the
 PGN_Live_Editor); rewrites none of it.
@@ -32,7 +33,21 @@ from typing import Any
 
 import chess
 
-from caissa.core.model import Diagram, GameScore, MoveNode, Paragraph
+from caissa.core.chess.notation_tables import (
+    FIGURINE_BLACK,
+    FIGURINE_WHITE,
+    FigurineSet,
+    MoveRenderStyle,
+)
+from caissa.core.model import (
+    Diagram,
+    GameRenderOptions,
+    GameScore,
+    MoveNode,
+    Paragraph,
+    PieceGlyph,
+    Text,
+)
 from caissa.core.model.inline import plain_text
 from caissa.core.model.provenance import Provenance
 from caissa.ingest.pdf.captions import move_start
@@ -68,7 +83,10 @@ _CASTLING = re.compile(r"^[O0]-[O0](?:-[O0])?$")
 #: castling form is spelled out (``O-O`` / ``0-0`` with any dash) so that a
 #: decimal such as ``5.0`` is left alone.
 _GLUED_NUMBER = re.compile(
-    r"(?<![\w.])(\d{1,3}\.{0,3})(?=[a-hKQRBN♔♕♖♗♘]|[Oo0][-‐‑‒–—−][Oo0])")
+    r"(?<![\w.♔♕♖♗♘])(\d{1,3}\.{0,3})(?=[a-hKQRBN♔♕♖♗♘]|[Oo0][-‐‑‒–—−][Oo0])")
+#: Marks the space :data:`_GLUED_NUMBER` puts in, so that a comment can be
+#: printed without it.
+_SPLIT = "\x02 "
 _FIGURINE = dict(zip("♔♕♖♗♘", "KQRBN", strict=True))
 
 
@@ -177,6 +195,51 @@ def _accepted(report: RepairReport) -> list[Any]:
     return out
 
 
+def _printed(paragraph: Paragraph) -> str:
+    """The paragraph with its figurines as the page prints them, not as letters."""
+    return plain_text(tuple(
+        Text(content=(FIGURINE_WHITE if node.figurine_set is FigurineSet.WHITE
+                      else FIGURINE_BLACK)[node.piece])
+        if isinstance(node, PieceGlyph) else node
+        for node in paragraph.content
+    ))
+
+
+def _tokens(text: str) -> list[str]:
+    return _GLUED_NUMBER.sub(rf"\1{_SPLIT}", text).split()
+
+
+def _comment(tokens: list[str]) -> str:
+    return " ".join(tokens).replace(_SPLIT, "").replace(_SPLIT.strip(), "")
+
+
+def _places(moves: list[Any], run: MoveRun) -> list[int]:
+    """Where each move is printed, up to the first one the replay stepped over.
+
+    A game with a move of the page missing from its middle is not that game,
+    and neither is one that goes on into moves the page numbers otherwise.
+    """
+    places: list[int] = []
+    for token, offset in zip(run.text.split(), run.offsets, strict=True):
+        if places and len(places) < len(moves) and _NUMBER.match(token):
+            board = chess.Board(moves[len(places)].fen_before)
+            if int(re.match(r"\d+", token)[0]) != board.fullmove_number:  # type: ignore[index]
+                break
+        if len(places) < len(moves) and moves[len(places)].raw in token:
+            places.append(offset)
+        elif _core(token) is not None or _SQUARE.search(token):
+            break
+    return places
+
+
+def _numbered(fen: str, number: int) -> str:
+    """``fen`` at the move number the page prints, when it carries none itself."""
+    fields = fen.split()
+    if len(fields) == 6 and fields[5] in ("0", "1"):  # noqa: PLR2004 - the six fields of a FEN
+        fields[5] = str(number)
+    return " ".join(fields)
+
+
 def _move_nodes(moves: list[Any], base: Provenance | None) -> list[MoveNode]:
     nodes: list[MoveNode] = []
     for move in moves:
@@ -196,7 +259,7 @@ def _move_nodes(moves: list[Any], base: Provenance | None) -> list[MoveNode]:
         nodes.append(
             MoveNode(
                 san=move.san,
-                ply=int(move.ply) + 1,
+                ply=chess.Board(move.fen_before).ply() + 1,
                 position_before=move.fen_before,
                 position_after=_after(move.fen_before, move.san),
                 nags=nags,
@@ -221,45 +284,71 @@ def game_from_paragraph(
     The main line is replayed; the first printed move must be legal from the
     position, or the paragraph is not the continuation of that diagram.
     """
-    text = _GLUED_NUMBER.sub(r"\1 ", plain_text(paragraph.content))
-    run = _trunk(text, notation_lang=notation_lang)
+    tokens = [token.replace(_SPLIT.strip(), "") for token in _tokens(plain_text(paragraph.content))]
+    run = _trunk(" ".join(tokens), notation_lang=notation_lang)
     if run is None:
         return None, "short"
-    mismatch = _anchor_mismatch(text.split(), run.start, start_fen)
+    numbering = _opening_number(tokens, run.start)
+    mismatch = _anchor_mismatch(numbering, start_fen)
     if mismatch is not None:
         return None, mismatch
+    if numbering is not None:
+        start_fen = _numbered(start_fen, numbering[0])
     report = repair_movetext(run.text, start_fen=start_fen)
     if any(_SQUARE.search(token.raw) for token in report.skipped):
         return None, "no_chain"  # ``£h3``: a piece the font hides; the game would have a hole
     moves = _accepted(report)
+    places = _places(moves, run)
+    moves = moves[: len(places)]
     if len(moves) < MIN_CHAINED_MOVES:
         return None, "no_chain"
     if moves[0].raw not in run.text.split()[:3]:
         return None, "no_chain"  # the line replays only from the middle: not this diagram's
     nodes = _move_nodes(moves, paragraph.provenance)
-    tokens = text.split()
-    start = run.start
-    if start and _NUMBER.match(tokens[start - 1]):
-        start -= 1  # the move number belongs to the first move, not to the prose
-    before = " ".join(tokens[:start]).strip()
-    after = " ".join(tokens[run.end :]).strip()
-    # Everything the chain did not accept stays as text, verbatim.
-    left_out = [m.raw for m in report.moves[len(moves) :]] + [u.raw for u in report.unresolved]
-    if left_out:
-        after = (after + " " if after else "") + "[não reproduzidos: " + " ".join(left_out) + "]"
-    if before:
+    printed = _tokens(_printed(paragraph))
+    if len(printed) != len(tokens):
+        printed = tokens
+    # What is printed between two moves belongs to the first of them; the move
+    # number belongs to the move after it, not to the prose.
+    ends = [p - 1 if p and _NUMBER.match(tokens[p - 1]) else p for p in places]
+    if before := _comment(printed[: ends[0]]):
         nodes[0] = replace(nodes[0], comment_before=before)
-    if after:
-        nodes[-1] = replace(nodes[-1], comment_after=after)
+    for k, (place, end) in enumerate(zip(places, [*ends[1:], len(printed)], strict=True)):
+        if comment := _comment(printed[place + 1 : end]):
+            nodes[k] = replace(nodes[k], comment_after=comment)
+    left_out = [m.raw for m in report.moves[len(moves) :]] + [u.raw for u in report.unresolved]
+    if left_out and nodes[-1].provenance is not None:
+        note = f"{nodes[-1].provenance.note}; não reproduzidos: {' '.join(left_out)}"
+        nodes[-1] = replace(nodes[-1], provenance=replace(nodes[-1].provenance, note=note))
     score = GameScore(
         initial_fen=None if start_fen == chess.STARTING_FEN else start_fen,
         children=(_chain(nodes),),
         provenance=paragraph.provenance,
+        render=_render(paragraph),
     )
     return score, "game"
 
 
-def _anchor_mismatch(tokens: list[str], start: int, start_fen: str) -> str | None:
+def _render(paragraph: Paragraph) -> GameRenderOptions:
+    """As the page prints it: no headers, and its own figurines when it has them."""
+    options = GameRenderOptions(show_headers=False, show_result=False)
+    glyph = next((n for n in paragraph.content if isinstance(n, PieceGlyph)), None)
+    if glyph is None:
+        return options
+    return replace(options, render=MoveRenderStyle.FIGURINE, figurine_set=glyph.figurine_set)
+
+
+def _opening_number(tokens: list[str], start: int) -> tuple[int, bool] | None:
+    """The number printed on the move at ``start``, and whether it is Black's."""
+    if start >= len(tokens):
+        return None
+    opening = tokens[start]
+    if start and _NUMBER.match(tokens[start - 1]):
+        opening = f"{tokens[start - 1]} {opening}"
+    return move_start(opening)
+
+
+def _anchor_mismatch(numbering: tuple[int, bool] | None, start_fen: str) -> str | None:
     """X1 (analysis §7.1): the column's own numbering against the anchor.
 
     The page says which side moves first (``22...`` is Black, ``23 ♘c4`` is
@@ -270,12 +359,6 @@ def _anchor_mismatch(tokens: list[str], start: int, start_fen: str) -> str | Non
     only when the anchor carries one (a game's end, or a diagram whose FEN was
     numbered); a recognised diagram's ``1`` says nothing.
     """
-    if start >= len(tokens):
-        return None
-    opening = tokens[start]
-    if start and _NUMBER.match(tokens[start - 1]):
-        opening = f"{tokens[start - 1]} {opening}"
-    numbering = move_start(opening)
     if numbering is None:
         return None
     number, black = numbering
@@ -439,8 +522,6 @@ def _joined(group: list[Paragraph]) -> Paragraph:
     """One paragraph out of a column of one-line ``Movetext`` paragraphs."""
     if len(group) == 1:
         return group[0]
-    from caissa.core.model.inline import Text
-
     content: list[Any] = []
     for n, paragraph in enumerate(group):
         if n:

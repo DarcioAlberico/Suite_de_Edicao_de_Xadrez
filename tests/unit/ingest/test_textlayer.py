@@ -75,6 +75,15 @@ def test_figurine_font_maps_piece_letters_by_context():
     assert mapper.count == 5
 
 
+def test_a_face_that_draws_the_pieces_on_signs_is_translated_sign_by_sign():
+    """Caldeira p. 76: the layer reads ``1.£c6`` where the page prints a queen."""
+    mapper = FigurineMapper()
+    assert mapper.is_figurine("ABCDEF+SPAriesFig-Bold")
+    assert mapper.map_text("¢£¦¥¤§ .", "SPAriesFig-Roman") == "♔♕♖♗♘♙ ."
+    assert mapper.count == 6
+    assert not mapper.is_figurine("MinionPro-Regular"), "a pound sign in the prose stays one"
+
+
 def test_figurine_font_recognition_excludes_chessboard():
     mapper = FigurineMapper(extra_fonts=("MinhaFonte",))
     assert mapper.is_figurine("SemFigBold")

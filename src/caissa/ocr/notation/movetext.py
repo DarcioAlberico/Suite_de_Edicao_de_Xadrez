@@ -83,6 +83,8 @@ class MoveRun:
     #: moves really were.
     moves: int
     tokens: int
+    #: Where each token of :attr:`text` stands in the source's ``split()``.
+    offsets: tuple[int, ...] = ()
 
     @property
     def density(self) -> float:
@@ -142,8 +144,10 @@ _VARIATION = chr(1)
 _MAX_VARIATION = 60
 
 
-def _main_line(tokens: list[str]) -> list[str]:
+def _main_line(tokens: list[str]) -> list[tuple[str, int, int]]:
     """``tokens`` with each bracketed span collapsed to one placeholder.
+
+    Each comes with its span in ``tokens``, which the collapse would lose.
 
     Analysis is a **tree**, not a line, and only the trunk starts from the
     diagram.  Measured on Nunn p140: the longest run on the page sits six plies
@@ -162,17 +166,17 @@ def _main_line(tokens: list[str]) -> list[str]:
     stripped at all.  A depth counter that never comes back down would drop
     every move after the first ``(``, which is the whole page.
     """
-    out: list[str] = []
+    out: list[tuple[str, int, int]] = []
     index = 0
     while index < len(tokens):
         token = tokens[index]
         if "(" in token or "[" in token:
             close = _matching_close(tokens, index)
             if close is not None:
-                out.append(_VARIATION)
+                out.append((_VARIATION, index, close + 1))
                 index = close + 1
                 continue
-        out.append(token)
+        out.append((token, index, index + 1))
         index += 1
     return out
 
@@ -220,8 +224,11 @@ def move_runs(text: str, *, notation_lang: str = "", min_moves: int = 4,
     """
     native = _piece_letters(notation_lang)
     tokens = text.split()
+    spans = [(i, i + 1) for i in range(len(tokens))]
     if main_line_only:
-        tokens = _main_line(tokens)
+        line = _main_line(tokens)
+        tokens = [token for token, _, _ in line]
+        spans = [(first, last) for _, first, last in line]
     runs: list[MoveRun] = []
 
     start: int | None = None
@@ -235,9 +242,11 @@ def move_runs(text: str, *, notation_lang: str = "", min_moves: int = 4,
         if start is not None and moves >= min_moves:
             span = tokens[start:end]
             if span and moves / len(span) >= min_density:
-                runs.append(MoveRun(text=" ".join(kept[:_kept_upto(end)]),
-                                    start=start, end=end,
-                                    moves=moves, tokens=len(span)))
+                upto = _kept_upto(end)
+                runs.append(MoveRun(text=" ".join(kept[:upto]),
+                                    start=spans[start][0], end=spans[end - 1][1],
+                                    moves=moves, tokens=len(span),
+                                    offsets=tuple(spans[i][0] for i in kept_index[-upto:])))
         start = None
         gap = 0
         moves = 0

@@ -27,7 +27,8 @@ retyping.  The mapping is by *context*: a capital in a figurine font is a
 piece when it stands in notation (``Nf3``, ``Rxe1``, ``R1e2``, ``Nbd7``) or is
 an isolated one- or two-letter run; ``"Black's threat"`` set in the figurine
 face stays text.  Measured on Thinkers Publishing / Chess Stars books, which
-set whole sentences in the SemFig family.
+set whole sentences in the SemFig family.  A face that draws the pieces on
+signs instead of letters needs no context: there, the sign is the piece.
 
 **Informator symbols.**  The Chess Informant symbol fonts park the evaluation
 signs on Latin-1 code points, so the layer reads ``¢`` where the page shows
@@ -97,6 +98,12 @@ _FIGURINE_FONT: Final = re.compile(
 )
 _INFORMATOR_FONT: Final = re.compile(r"informator|informant", re.IGNORECASE)
 
+#: Figurine faces that draw the pieces on signs, and the piece of each sign as
+#: the page shows it: the layer of Caldeira, *Para ensinar e aprender xadrez*,
+#: reads ``1.£c6`` where the page prints ``1.♕c6``.
+_SIGN_FIGURINES: Final[tuple[tuple[re.Pattern[str], dict[int, str]], ...]] = (
+    (re.compile(r"spariesfig", re.IGNORECASE), str.maketrans("¢£¦¥¤§", "♔♕♖♗♘♙")),
+)
 #: Piece letters to the outline Unicode set.  One figurine per piece regardless
 #: of colour, as chess books print them.
 _OUTLINE: Final[Mapping[str, str]] = {
@@ -336,6 +343,10 @@ class PageText:
 # --------------------------------------------------------------------------- #
 
 
+def _signs_of(font: str) -> dict[int, str] | None:
+    return next((signs for face, signs in _SIGN_FIGURINES if face.search(font)), None)
+
+
 class FigurineMapper:
     """Rewrites figurine-font characters to Unicode piece symbols.
 
@@ -351,7 +362,7 @@ class FigurineMapper:
     def is_figurine(self, font: str) -> bool:
         if not font:
             return False
-        if _FIGURINE_FONT.search(font):
+        if _FIGURINE_FONT.search(font) or _signs_of(font):
             return True
         low = font.lower()
         return any(e in low for e in self._extra)
@@ -363,6 +374,10 @@ class FigurineMapper:
     def map_text(self, text: str, font: str) -> str:
         """Piece capitals to figurines, by context; everything else unchanged."""
         self.seen_fonts.add(font)
+        signs = _signs_of(font)
+        if signs is not None:
+            self.count += sum(ord(ch) in signs for ch in text)
+            return text.translate(signs)
         stripped = text.strip()
         isolated = 0 < len(stripped) <= _MAX_ISOLATED_FIGURINE and all(
             c in _OUTLINE for c in stripped
