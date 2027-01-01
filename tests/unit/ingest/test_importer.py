@@ -29,6 +29,10 @@ from caissa.ingest.pdf import (
 from caissa.ingest.pdf.textlayer import PageText, TextLine, TextSpan
 
 from .conftest import (
+    BODY_SIZE,
+    COLUMN_CHARS,
+    COLUMN_RIGHT,
+    LEADING,
     LOREM,
     LOREM_EN,
     PageSpec,
@@ -244,6 +248,26 @@ def test_a_broken_neighbour_does_not_stop_the_pages_asked_for(pdf_file, monkeypa
     assert [p.index for p in result.report.pages] == [5, 6]
     with pytest.raises(RuntimeError):
         import_pdf(path, PdfImportOptions(pages=[3]))
+
+
+@pytest.mark.parametrize("heading", [None, "Capítulo 1"])
+def test_a_diagram_that_opens_the_right_column_follows_the_left_one(pdf_file, heading):
+    spec, _ = two_column_page([f"Esquerda {i}. {LOREM}" for i in range(6)], [], heading=heading)
+    for i in range(2):
+        spec.items += lines_of(
+            f"Direita {i}. {LOREM}", x=COLUMN_RIGHT, y=330.0 + 80 * i, width_chars=COLUMN_CHARS,
+            size=BODY_SIZE, leading=LEADING, indent_first=12.0)
+    board = (COLUMN_RIGHT + 20, 130.0, COLUMN_RIGHT + 180, 290.0)
+
+    result = import_pdf(
+        pdf_file([spec]), PdfImportOptions(diagram_finder=lambda *_: [DiagramHit(box=board)]))
+    flow = [
+        "diagrama" if isinstance(block, Diagram) else plain_text(block.content).split(".")[0]
+        for block in result.document.body
+        if isinstance(block, (Diagram, Paragraph))
+    ]
+    left = [f"Esquerda {i}" for i in range(6)]
+    assert flow == [*left, "diagrama", "Direita 0", "Direita 1"]
 
 
 def test_a_cancel_during_the_survey_returns_an_empty_document_marked_canceled(pdf_file):

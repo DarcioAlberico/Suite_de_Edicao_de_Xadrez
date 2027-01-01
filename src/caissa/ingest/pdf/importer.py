@@ -1434,7 +1434,8 @@ class PdfImporter:
     ) -> dict[int, list[_Entry]]:
         """Where each figure and diagram enters the flow.
 
-        After the last row above it in its column (PDFimport ``_figure_slot``).
+        After the last row above it in its column (PDFimport ``_figure_slot``),
+        or after the columns to its left when it opens its own.
         Key ``-1`` means before the first row.
         """
         slots: dict[int, list[_Entry]] = {}
@@ -1968,13 +1969,23 @@ def _review_item_dict(item: ReviewItem) -> dict[str, Any]:
 
 
 def _slot_for_box(rows: PageRows, box: RectT) -> int:
-    """Index of the last row above ``box`` in its column; ``-1`` for none."""
+    """Index of the row ``box`` follows in reading order; ``-1`` for none.
+
+    That is the last row above it in its column.  When the box opens its column
+    it follows the columns to its left: Diagrama 8 of the Caldeira tops the
+    right column of page 24 and came out before the left one.
+    """
+    column = _column_of(rows, box)
     best = -1
     for r, row in enumerate(rows.rows):
-        if row.box[1] <= box[1] and (
-            row.column == -1 or _column_of(rows, box) in (-1, row.column)
-        ):
+        if row.box[1] <= box[1] and (row.column == -1 or column in (-1, row.column)):
             best = r
+    if best >= 0 and rows.rows[best].column == column:
+        return best
+    for row in rows.rows[best + 1 :]:
+        if not 0 <= row.column < column:
+            break
+        best += 1
     return best
 
 
