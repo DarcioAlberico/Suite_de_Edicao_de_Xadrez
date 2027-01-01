@@ -25,8 +25,10 @@ the space the importer works in, so it passes through unchanged.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any, Final
 
 import numpy as np
@@ -55,6 +57,16 @@ LOGGER = logging.getLogger("caissa.ingest.pdf.finders")
 #: The trunk's own default; the F3 field numbers were measured at it.
 DEFAULT_DPI: Final = 220
 DEFAULT_MAX_BOARDS: Final = 12
+#: A second look at a scanned page.  Hatched squares that break apart at 220 dpi
+#: hold together here: the Nunn *Pawnless* got back the boards its text was full
+#: of, and 256 pages of the collection gave one board more, a real one.
+RESCUE_DPI: Final = 150
+#: Share of the page a picture covers when the page is a scan.
+_SCAN_SHARE: Final = 0.5
+_CLEARSCAN_FONT: Final = re.compile(r"(?:^|\+)Fd\d+")
+#: A box this close to square is a whole board; one this far from it is cut.
+_SQUARE: Final = 0.03
+_CUT: Final = 0.06
 _RGBA: Final = 4
 #: A raster hit covering this share of a vector hit is the same board twice.
 _SAME_BOARD_OVERLAP: Final = 0.5
@@ -285,6 +297,73 @@ def rotate_signal(signal: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _is_scan(page: Any) -> bool:
+    """Is the page a picture of itself, or the letters a scan was cut into?
+
+    Acrobat's ClearScan keeps no picture: it makes fonts ``Fd123`` of the letters it
+    found, and the boards are drawn with them.
+    """
+    if any(_CLEARSCAN_FONT.search(font[3]) for font in page.get_fonts()):
+        return True
+    for image in page.get_image_info():
+        x0, y0, x1, y1 = image["bbox"]
+        if (x1 - x0) * (y1 - y0) >= _SCAN_SHARE * page.rect.get_area():
+            return True
+    return False
+
+
+def _second_look(page: Any, candidates: list[Any], rgb: np.ndarray, dpi: int,
+                 max_boards: int) -> list[Any]:
+    """The candidates of a scanned page, completed by a look at :data:`RESCUE_DPI`."""
+    from chess_diagram_ocr.detection import detect_diagrams  # type: ignore[import-not-found]
+
+    try:
+        if not _is_scan(page):
+            return candidates
+        again = detect_diagrams(page, _render_rgb(page, RESCUE_DPI), max_boards=max_boards)
+        return _with_rescued(candidates, again, rgb, dpi)
+    except Exception as exc:  # noqa: BLE001 - what the first look found is kept
+        LOGGER.warning("Segunda passada do detector falhou: %s", exc)
+        return candidates
+
+
+def _with_rescued(candidates: list[Any], again: Sequence[Any], rgb: np.ndarray,
+                  dpi: int) -> list[Any]:
+    """``candidates`` with what only the coarser look at the page saw.
+
+    That is a board none of them has, and the whole of one they have cut.  The
+    pixels are taken again from ``rgb``, the finer of the two renderings.
+    """
+    out = list(candidates)
+    for found in again:
+        same = [i for i, c in enumerate(out)
+                if _overlap(c.bbox_pdf, found.bbox_pdf) > _SAME_BOARD_OVERLAP]
+        if same and not (len(same) == 1 and _skew(found.bbox_pdf) < _SQUARE
+                         and _skew(out[same[0]].bbox_pdf) > _CUT):
+            continue
+        for i in same:
+            del out[i]
+        out.append(replace(found, board_rgb=_board_pixels(rgb, found.bbox_pdf, dpi)))
+    return out
+
+
+def _skew(box: tuple[float, float, float, float]) -> float:
+    """How far from square a box is."""
+    return abs((box[2] - box[0]) / max(1e-6, box[3] - box[1]) - 1.0)
+
+
+def _board_pixels(rgb: np.ndarray, box: tuple[float, float, float, float],
+                  dpi: int) -> np.ndarray:
+    from chess_diagram_ocr.board_detection import (  # type: ignore[import-not-found]
+        tighten_board,
+        warp_from_quad,
+    )
+
+    x0, y0, x1, y1 = (v * dpi / 72.0 for v in box)
+    corners = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float32)
+    return tighten_board(warp_from_quad(rgb, corners))
+
+
 def raster_diagram_finder(
     *,
     classify: bool = True,
@@ -332,10 +411,11 @@ def raster_diagram_finder(
             # trunk's own default since OCR_UI cycle 2 step A1 (`config.DEFAULT_RECALL`):
             # the window and this finder now run the same function with the same options,
             # and nothing is monkeypatched around the call any more.
-            candidates = detect_diagrams(page, rgb, max_boards=max_boards)
+            candidates = list(detect_diagrams(page, rgb, max_boards=max_boards))
         except Exception as exc:  # noqa: BLE001 - a detector crash is a note, not a lost page
             LOGGER.warning("Detector raster falhou na página %d: %s", frame.index, exc)
             return []
+        candidates = _second_look(page, candidates, rgb, dpi, max_boards)
         if not candidates:
             return []
 

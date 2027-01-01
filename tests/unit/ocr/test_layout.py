@@ -442,6 +442,35 @@ def test_a_margin_number_is_a_folio_only_when_it_counts_the_pages(numbers, is_fo
     assert kind is (RegionKind.PAGE_NUMBER if is_folio else None)
 
 
+def _headed(page_index: int, *heads: tuple[str, float]) -> LayoutInput:
+    """A page of body text under the given pieces of a running head."""
+    lines = [line(text, x, 20.0) for text, x in heads]
+    lines += [line(f"body line of the page {page_index} row {row}", 50.0, 120.0 + 14 * row)
+              for row in range(6)]
+    return LayoutInput(page_box=PAGE, lines=tuple(lines), page_index=page_index)
+
+
+def test_a_head_that_never_repeats_is_told_by_its_page_number():
+    """Each page of the Nunn has the head read in another way."""
+    words = ("PAHrvIESS", "PAWNIESS", "PAWNlESS", "PAWLESS", "PAHwIESS", "PAWNIEg")
+    pages = [_headed(n, (f"{n + 9} SECRETS OF {word}", 200.0)) for n, word in enumerate(words)]
+    for layout in analyze_document(pages):
+        assert "SECRETS" not in layout.body_text()
+        assert "body line" in layout.body_text()
+
+
+def test_the_rest_of_the_head_goes_with_the_page_number():
+    pages = [_headed(n, (f"ROOK V {'ABCDEF'[n]}", 100.0), (f"KNIGHT {n + 9}", 300.0))
+             for n in range(6)]
+    assert all("ROOK" not in layout.body_text() for layout in analyze_document(pages))
+
+
+def test_another_number_at_the_top_is_text():
+    pages = [_headed(n, (f"{n + 9} HEAD {'ABCDEF'[n]}", 200.0)) for n in range(6)]
+    pages.append(_headed(6, ("3 bishops against a queen", 50.0)))
+    assert "3 bishops" in analyze_document(pages)[-1].body_text()
+
+
 def test_a_footer_is_found_at_the_bottom():
     pages = []
     for n in range(6):

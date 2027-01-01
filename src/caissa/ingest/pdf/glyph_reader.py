@@ -36,8 +36,10 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
+from statistics import median
 from typing import Any
 
 import numpy as np
@@ -59,6 +61,16 @@ MISSING_TRUNK_PT = (
 )
 
 _FIGURINES = "♔♕♖♗♘♙♚♛♜♝♞♟"
+
+#: Between these shares of the page's body, a line's height is its letters and
+#: not its type size.  Measured over 36 pages of nine scans: body lines run from
+#: 0.76 to 1.11, and the titles start at 1.33.
+_SMALL = 0.7
+_LARGE = 1.25
+#: Lines without a figurine that settle the body by themselves.
+_MIN_PLAIN_LINES = 5
+#: Points two line boxes share before they are running into each other.
+_TOUCH = 0.5
 
 
 def _box(bbox: Any, scale: float) -> tuple[float, float, float, float]:
@@ -171,7 +183,47 @@ def page_text_from_pagina(pagina: Any, frame: PageFrame, *, dpi: float = DEFAULT
     # One column is no layout to hand over: the importer's own detector is
     # right about a single column, and a hint of one would only silence it.
     hint = tuple(columns) if len(columns) > 1 else ()
-    return PageText(frame=frame, lines=tuple(lines), source=engine, columns=hint)
+    return PageText(frame=frame, lines=_level_sizes(lines), source=engine, columns=hint)
+
+
+def _level_sizes(lines: Sequence[TextLine]) -> tuple[TextLine, ...]:
+    """The lines with the type size of the page, and not the height of their ink.
+
+    The trunk gives a box and no size.  A line with no descender is a fifth
+    shorter than its neighbour, and one with figurines up to half as tall again:
+    ``♔g3 ♔d3+ 3 ♔h2 Black need not`` passed for a title in the Nunn, and the
+    change of size broke its paragraph in three.  The body is the median of the
+    lines of plain text; what stays near it is body, and so is every move.
+    """
+    plain = [line.size for line in lines if not _has_figurine(line.text)]
+    if len(plain) < _MIN_PLAIN_LINES:
+        plain = [line.size for line in lines]
+    if not plain:
+        return tuple(lines)
+    body = median(plain)
+    near = [_has_figurine(line.text) or _SMALL < line.size / body < _LARGE for line in lines]
+    prose = {line.block_index for line, same in zip(lines, near, strict=True) if same}
+    return tuple(
+        replace(line, spans=tuple(replace(span, size=body) for span in line.spans))
+        if same or (line.size > body and (line.block_index in prose or _is_crowded(line, lines)))
+        else line
+        for line, same in zip(lines, near, strict=True))
+
+
+def _is_crowded(line: TextLine, lines: Sequence[TextLine]) -> bool:
+    """Does the box of ``line`` run into the one above or below?
+
+    A title stands clear of the text.  A body line with one letter misread, the
+    accent of ``tÚe``, has the box of a title and its neighbours inside it.
+    """
+    x0, y0, x1, y1 = line.box
+    return any(min(x1, other.box[2]) > max(x0, other.box[0])
+               and min(y1, other.box[3]) - max(y0, other.box[1]) > _TOUCH
+               for other in lines if other is not line)
+
+
+def _has_figurine(text: str) -> bool:
+    return any(ch in _FIGURINES for ch in text)
 
 
 def _overlaps(a: tuple[float, float, float, float], b: tuple[float, float, float, float],

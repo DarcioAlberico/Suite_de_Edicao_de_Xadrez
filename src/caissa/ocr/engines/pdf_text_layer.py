@@ -75,6 +75,7 @@ __all__ = [
     "FontRisk",
     "FontRecord",
     "parse_tounicode",
+    "junk_pieces",
     "unnamed_pieces",
     "inspect_fonts",
     "iter_page_verdicts",
@@ -87,6 +88,19 @@ _UNNAMED_PIECE = re.compile(
     "(?<![A-Za-z0-9])\ufffd(?=[a-h1-8]?x?[a-h][1-8](?![A-Za-z0-9]))")
 #: One may be a stray sign; from two on, over 13 scanned books, all were pieces.
 _MIN_UNNAMED_PIECES = 2
+
+#: What another OCR made of a figurine, glued to the square: ``'i>a3``, ``cl;c7``,
+#: ``.i.a6``, ``l:th6``.  The tokens of :func:`mangled_move_ratio` split at most of
+#: these signs, and the move it is left with is a good pawn move.
+_JUNK_PIECE = re.compile(
+    r"(?:[>;•]|\.i\.|[l.]:[trl]?|ttJ|tDx?|lLl)x?[a-h][1-8](?![A-Za-z0-9])")
+#: Over the collection, pages with as many are all of ten books that lost their pieces.
+_MIN_JUNK_PIECES = 4
+
+
+def junk_pieces(text: str) -> int:
+    """How many squares in ``text`` have junk where the piece was."""
+    return len(_JUNK_PIECE.findall(text))
 
 
 def unnamed_pieces(page: Any, clip: Any = None) -> int:
@@ -552,6 +566,7 @@ class PdfTextLayerEngine(OcrEngineBase):
         # one lexical signal that must not abstain above.
         mangled_moves, moves_judged = mangled_move_ratio(text, langs)
         unnamed = unnamed_pieces(page, self._clip_rect(page, clip))
+        junk = junk_pieces(text)
         notation_judged = moves_judged >= th.min_moves_for_notation_check
 
         signals: dict[str, float] = {
@@ -567,6 +582,7 @@ class PdfTextLayerEngine(OcrEngineBase):
             "mangled_move_ratio": mangled_moves,
             "moves_judged": float(moves_judged),
             "unnamed_pieces": float(unnamed),
+            "junk_pieces": float(junk),
             "modelled_script_share": latin_share,
             "lexical_terms_apply": float(lexical_terms_apply),
             "font_count": float(len(fonts)),
@@ -646,11 +662,11 @@ class PdfTextLayerEngine(OcrEngineBase):
                 th.damaged_notation_confidence, signals, tuple(fonts), False,
                 notation_damaged=True)
 
-        if unnamed >= _MIN_UNNAMED_PIECES:
+        if unnamed >= _MIN_UNNAMED_PIECES or junk >= _MIN_JUNK_PIECES:
             return TextLayerVerdict(
                 True,
-                f"a prosa está legível, mas {unnamed} lances desta página têm a "
-                f"peça desenhada sem nome no arquivo: 'Rg6' chegaria como 'g6'. "
+                f"a prosa está legível, mas {max(unnamed, junk)} lances desta página "
+                f"perderam a peça: 'Rg6' chegaria como 'g6' ou 'i>g6'. "
                 f"A notação desta página precisa de revisão ou de OCR.",
                 th.damaged_notation_confidence, signals, tuple(fonts), False,
                 notation_damaged=True)

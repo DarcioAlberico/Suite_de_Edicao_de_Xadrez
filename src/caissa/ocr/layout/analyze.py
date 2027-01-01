@@ -75,6 +75,8 @@ __all__ = [
 
 _WS = re.compile(r"\s+")
 _DIGITS = re.compile(r"\d+")
+#: A number at either end of a line: where a running head prints its folio.
+_EDGE_NUMBER = re.compile(r"^\d{1,4}(?=\s|$)|(?<!\S)\d{1,4}$")
 #: ``121``, ``Diagrama 28``, ``№756.`` (the Karpov's layer has ``N!!756.``)
 #: at the head of a line.  Not the number of a move, ``11.Bf4`` or ``14...c5``.
 _LEADING_NUMBER = re.compile(r"\s*(?:[^\s\d]{1,10}\s?)?(\d{1,4})[).]?(?:\s|$)")
@@ -91,6 +93,10 @@ def fingerprint(text: str) -> str:
     Ported verbatim from ``PDFimport/extract.py::_fingerprint``.
     """
     return _WS.sub(" ", _DIGITS.sub("#", text.strip())).lower()
+
+
+def _edge_numbers(text: str) -> set[int]:
+    return {int(number) for number in _EDGE_NUMBER.findall(text)}
 
 
 def is_page_number(text: str) -> bool:
@@ -342,6 +348,9 @@ class RunningFurnitureDetector:
         #: The numbers seen at each position, with the page they were seen on.
         self._folio_values: dict[int, list[tuple[int, int]]] = {}
         self._folio_positions: frozenset[int] = frozenset()
+        #: How far the printed number is from the page's index, by margin.
+        self._offsets: Counter[tuple[bool, int]] = Counter()
+        self._folio_offsets: dict[bool, int] = {}
 
     @property
     def pages_observed(self) -> int:
@@ -351,17 +360,22 @@ class RunningFurnitureDetector:
     def repeated_patterns(self) -> frozenset[str]:
         return self._repeated
 
-    def observe(self, lines: Sequence[LayoutLine], page_box: BBox) -> None:
+    def observe(self, lines: Sequence[LayoutLine], page_box: BBox,
+                page_index: int | None = None) -> None:
         self._pages += 1
         self._finalized = False
         top, bottom = self._margins(page_box)
         seen: set[str] = set()
+        offsets: set[tuple[bool, int]] = set()
         for line in lines:
             if not self._in_margin(line, top, bottom):
                 continue
             text = line.text.strip()
             if not text:
                 continue
+            if page_index is not None:
+                offsets.update((line.box.y1 <= top, number - page_index)
+                               for number in _edge_numbers(text))
             if is_page_number(text):
                 slot = self._slot(line, page_box)
                 self._folio_slots[slot] += 1
@@ -374,6 +388,7 @@ class RunningFurnitureDetector:
             if key not in seen:
                 seen.add(key)
                 self._counts[key] += 1
+        self._offsets.update(offsets)
 
     def finalize(self) -> frozenset[str]:
         threshold = max(self.config.min_repeats,
@@ -384,8 +399,27 @@ class RunningFurnitureDetector:
             slot for slot, n in self._folio_slots.items()
             if n >= threshold and self._counts_pages(slot)
         )
+        self._folio_offsets = {}
+        for (in_header, offset), n in self._offsets.most_common():
+            if n >= threshold:
+                self._folio_offsets.setdefault(in_header, offset)
         self._finalized = True
         return self._repeated
+
+    def carries_folio(self, line: LayoutLine, page_box: BBox, page_index: int) -> bool:
+        """Is this the margin line with the page's own printed number?
+
+        The number moves on with the pages, so it tells a running head that
+        never repeats: one that names the chapter, or whose words an OCR read
+        in thirty ways (``PAHrvIESS ENDINGS``, in the Nunn).
+        """
+        if not self._finalized:
+            self.finalize()
+        top, bottom = self._margins(page_box)
+        if not self._in_margin(line, top, bottom):
+            return False
+        offset = self._folio_offsets.get(line.box.y1 <= top)
+        return offset is not None and page_index + offset in _edge_numbers(line.text.strip())
 
     def _counts_pages(self, slot: int) -> bool:
         """Whether the numbers at ``slot`` advance with the pages.
@@ -1113,6 +1147,11 @@ def _group_regions(lines: Sequence[LayoutLine], order: Sequence[int],
 # --------------------------------------------------------------------------- #
 
 
+def _same_row(a: BBox, b: BBox) -> bool:
+    shared = min(a.y1, b.y1) - max(a.y0, b.y0)
+    return shared > 0.5 * min(a.h, b.h)
+
+
 def analyze_page(page: LayoutInput, *,
                  config: LayoutConfig | None = None,
                  furniture: RunningFurnitureDetector | None = None) -> PageLayout:
@@ -1161,6 +1200,15 @@ def analyze_page(page: LayoutInput, *,
             kind = furniture.classify(line, page.page_box)
             if kind is not None:
                 kinds[i] = kind
+                excluded.add(i)
+        folios = [line for line in lines
+                  if furniture.carries_folio(line, page.page_box, page.page_index)]
+        for i, line in enumerate(lines):
+            # With the folio goes what shares its row: a head of two columns'
+            # width comes back cut in two, ``ROOK V`` and ``KNIGHT 37``.
+            if i not in excluded and any(_same_row(line.box, f.box) for f in folios):
+                in_header = line.box.cy < page.page_box.cy
+                kinds[i] = RegionKind.HEADER if in_header else RegionKind.FOOTER
                 excluded.add(i)
 
     # 4. footnotes
@@ -1274,7 +1322,7 @@ def analyze_document(pages: Iterable[LayoutInput],
     materialised = list(pages)
     detector = RunningFurnitureDetector(config)
     for page in materialised:
-        detector.observe(page.lines, page.page_box)
+        detector.observe(page.lines, page.page_box, page.page_index)
     detector.finalize()
     return [analyze_page(page, config=config, furniture=detector)
             for page in materialised]

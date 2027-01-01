@@ -171,3 +171,26 @@ def test_the_layer_mends_the_prose_of_the_page_it_lost(pdf_file, monkeypatch):
     path = pdf_file([PageSpec(images=[(0.0, 0.0, 612.0, 792.0, 200, 260)])])
     result = import_pdf(path, PdfImportOptions(detect_diagrams=False, page_reader="glifo"))
     assert plain_text(result.document.body[0].content) == "lido pelo bishop"
+
+
+_BODY = [("the king must go back", 9.0)] * 5
+
+
+def _sizes(*blocks: list[tuple[str, float]], pitch: float = 20.0) -> list[float]:
+    """The size each line gets, from its text and the height of its box."""
+    tops = iter(range(99))
+    blocos = tuple(SimpleNamespace(linhas=[
+        _linha(texto, (50.0, pitch * (top := next(tops)), 250.0, pitch * top + altura))
+        for texto, altura in rows]) for rows in blocks)
+    pagina = SimpleNamespace(unidade="pt", cabecalho=None, rodape=None, colunas=(
+        SimpleNamespace(bbox=(50.0, 0.0, 250.0, 300.0), blocos=blocos),))
+    return [line.size for line in page_text_from_pagina(pagina, _frame()).lines]
+
+
+def test_a_line_of_moves_has_the_size_of_the_body():
+    assert _sizes([*_BODY, ("♔g3 ♔d3+ 3 ♔h2 Black need not", 13.0),
+                   ("no ascender nor", 7.0)]) == [9.0] * 7
+
+
+def test_a_title_keeps_its_size():
+    assert _sizes([("Play without a plan", 12.0)], _BODY)[0] == 12.0

@@ -27,6 +27,7 @@ from caissa.ocr.engines.pdf_text_layer import (
     TextLayerThresholds,
     inspect_fonts,
     parse_tounicode,
+    junk_pieces,
     unnamed_pieces,
 )
 from caissa.ocr.lexicon import mangled_move_ratio, modelled_script_share, script_profile
@@ -194,6 +195,26 @@ class _UnnamedPage:
 )
 def test_a_piece_the_file_cannot_name_is_counted(text, pieces):
     assert unnamed_pieces(_UnnamedPage(text)) == pieces
+
+
+@pytest.mark.parametrize(
+    ("text", "pieces"),
+    [
+        ("3 .i.c4 'i>a3 ! draws) 2 cl;c7 cl;a7! l:th6+ 6 \u2022c7+", 6),  # Nunn, Pawnless
+        ("3 Bc4 Ka3! 2 \u2654c7 R:h6+ exd5; e4 (e5) 12.e4 \u2022 e4", 0),
+    ],
+)
+def test_junk_in_the_place_of_a_piece_is_counted(text, pieces):
+    assert junk_pieces(text) == pieces
+
+
+@requires_font
+@pytest.mark.parametrize(("junk", "damaged"), [(3, False), (4, True)])
+def test_a_layer_with_junk_for_pieces_is_damaged(monkeypatch, junk, damaged):
+    monkeypatch.setattr(pdf_text_layer, "junk_pieces", lambda _text: junk)
+    doc = build_pdf()
+    assert PdfTextLayerEngine().assess(doc[0], lang="eng").notation_damaged is damaged
+    doc.close()
 
 
 @requires_font

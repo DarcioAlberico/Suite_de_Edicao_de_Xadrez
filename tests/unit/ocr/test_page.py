@@ -610,9 +610,10 @@ def test_cutting_a_page_up_must_not_launder_its_verdict(pymupdf, corpus_doc, mon
     """
     from caissa.ocr.page import PageRecognizer
 
-    # The page's twelve unnamed pieces now accuse each region by themselves;
+    # The page's lost pieces now accuse each region by themselves;
     # silenced here, the share of damaged moves is what the cut would launder.
     monkeypatch.setattr(pdf_text_layer, "unnamed_pieces", lambda *_: 0)
+    monkeypatch.setattr(pdf_text_layer, "junk_pieces", lambda *_: 0)
     doc = corpus_doc("gaprindashvili_ocr")
     page = doc[202]
     engine = PdfTextLayerEngine()
