@@ -96,7 +96,7 @@ _MAX_HEADING_LEVELS: Final = 6
 _MIN_HEADING_CHARS: Final = 4
 #: A band of pieces is ornament from this many men on, set this much larger
 #: than the page's text.
-_MIN_BAND_PIECES: Final = 4
+_MIN_BAND_PIECES: Final = 3
 _BAND_SIZE_RATIO: Final = 2.0
 _MIN_HEADING_LETTERS: Final = 3
 _ROUND_SIZE: Final = 1

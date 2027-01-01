@@ -382,5 +382,7 @@ def test_the_band_of_pieces_over_a_chapter_is_ornament():
     men = line("♚♛♜♝♞♟", 300, 11)
     kept = _without_piece_bands([line("♚♛♜♝♞♟", 60, 60), title, *prose, men])
     assert kept == [title, *prose, men], "a row of men in the text's own size stays"
+    halves = [line("♚ ♛ ♜", 60, 51), line("♝♞♟", 60, 51)]
+    assert _without_piece_bands([*halves, *prose]) == prose, "p. 122 prints it in two"
     lone = [line("♚♛♜♝♞♟", 60, 60)]
     assert _without_piece_bands(lone) == lone
