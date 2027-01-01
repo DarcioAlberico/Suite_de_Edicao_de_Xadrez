@@ -110,6 +110,7 @@ from caissa.ingest.pdf.captions import (
 )
 from caissa.ingest.pdf.document import PdfDocument
 from caissa.ingest.pdf.geometry import PageFrame, RectT
+from caissa.ingest.pdf.layer_words import layer_words, with_layer_words
 from caissa.ingest.pdf.paragraphs import (
     BlockDraft,
     PageRows,
@@ -137,6 +138,7 @@ from caissa.ocr.engines.pdf_text_layer import (
     TextLayerVerdict,
 )
 from caissa.ocr.layout.analyze import LayoutLine, RunningFurnitureDetector
+from caissa.ocr.lexicon import normalise_lang
 from caissa.ocr.types import BBox, RegionKind
 
 __all__ = [
@@ -1270,6 +1272,9 @@ class PdfImporter:
         except Exception as exc:  # noqa: BLE001 - OCR failing must not lose the book
             self.report.notes.append(f"OCR falhou na página {frame.index}: {exc}")
             return OcrAttempt(attempted=True, failed=True, reason=f"o provedor falhou: {exc}")
+        if result is not None and provider is self._glyph_reader:
+            # Before the reviewer's decisions: what a person settled is not touched.
+            result = with_layer_words(result, layer_words(page), normalise_lang(self._lang))
         result = self._apply_review_decisions(frame, provider, result)
         self._record_ocr(frame, provider, (time.perf_counter() - started) * 1000.0)
         if result is None:
