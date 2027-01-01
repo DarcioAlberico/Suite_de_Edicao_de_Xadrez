@@ -26,8 +26,8 @@ from caissa.ocr.engines.pdf_text_layer import (
     PdfTextLayerEngine,
     TextLayerThresholds,
     inspect_fonts,
-    parse_tounicode,
     junk_pieces,
+    parse_tounicode,
     unnamed_pieces,
 )
 from caissa.ocr.lexicon import mangled_move_ratio, modelled_script_share, script_profile
