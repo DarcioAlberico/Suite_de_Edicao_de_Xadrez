@@ -201,6 +201,100 @@ def test_a_spanning_heading_is_read_before_both_columns():
     assert order[0].startswith("A SECTION HEADING"), order[:3]
 
 
+def _tags(page: LayoutInput) -> list[str]:
+    layout = analyze_page(page)
+    assert layout.column_count == 2
+    return [layout.lines[i].text.split()[0] for i in layout.order]
+
+
+def _column(tag: str, x: float, rows: range) -> list[LayoutLine]:
+    return [line(f"{tag}{i:02d} text", x, 70.0 + 16.0 * i, width=230.0) for i in rows]
+
+
+def test_the_hole_a_diagram_leaves_does_not_cut_across_the_columns():
+    """Caldeira p. 26: text under a diagram came out after the right column."""
+    left = _column("L", 50.0, range(12, 30))
+    right = _column("R", 320.0, range(8)) + _column("R", 320.0, range(24, 30))
+    boards = (BBox.from_edges(60.0, 70.0, 250.0, 255.0),
+              BBox.from_edges(330.0, 205.0, 520.0, 450.0))
+    tags = _tags(LayoutInput(page_box=PAGE, lines=tuple(left + right), diagrams=boards))
+    assert tags == [ln.text.split()[0] for ln in left + right]
+
+
+def test_a_folio_in_the_gutter_does_not_interleave_the_columns():
+    """Gambit p. 116: the folio read "1 16" stayed in the text."""
+    page = two_column_page(head=None, folio=None)
+    folio = line("1 16", 285.0, max(ln.box.y1 for ln in page.lines) + 4.0, width=30.0)
+    tags = _tags(LayoutInput(page_box=PAGE, lines=(*page.lines, folio)))
+    assert tags == [f"{side}{i:02d}" for side in "LR" for i in range(20)] + ["1"]
+
+
+@pytest.mark.parametrize("separator", ["heading", "diagram"])
+def test_what_spans_the_gutter_parts_the_columns(separator):
+    top = _column("L", 50.0, range(8)) + _column("R", 320.0, range(8))
+    low = _column("L", 50.0, range(20, 28)) + _column("R", 320.0, range(20, 28))
+    between, boards = [], ()
+    if separator == "heading":
+        between = [line("HEADING", 220.0, 300.0, width=160.0)]
+    else:
+        boards = (BBox.from_edges(200.0, 210.0, 400.0, 380.0),)
+    lines = (*low, *between, *top)
+    tags = _tags(LayoutInput(page_box=PAGE, lines=lines, diagrams=boards))
+    assert tags == [ln.text.split()[0] for ln in (*top, *between, *low)]
+
+
+@pytest.mark.parametrize(("gap", "last"), [(60.0, "N"), (4.0, "R")])
+def test_the_notes_of_the_left_column_come_after_the_right_one(gap, last):
+    """Small print right under the text of its column is not a note of the page."""
+    body = _column("L", 50.0, range(36)) + _column("R", 320.0, range(20))
+    foot = max(ln.box.y1 for ln in body) + gap
+    notes = [line(f"N{i} note", 50.0, foot + 10.0 * i, width=230.0, size=8.0) for i in range(2)]
+    assert _tags(LayoutInput(page_box=PAGE, lines=(*body, *notes)))[-1][0] == last
+
+
+def test_a_false_gutter_inside_one_column_does_not_cut_the_other():
+    """Euwe 7 p. 30: full lines around the left column's move tables cut the right one."""
+    left = [line("L text", 50.0, 70.0 + 16.0 * i, width=230.0) for i in (0, 9, 18)]
+    moves = [line(f"{side} move", x, 70.0 + 16.0 * i, width=90.0)
+             for i in range(28) if i not in (0, 9, 18)
+             for side, x in (("W", 50.0), ("B", 190.0))]
+    right = _column("R", 320.0, range(28))
+    layout = analyze_page(LayoutInput(page_box=PAGE, lines=(*left, *moves, *right)))
+    assert layout.column_count == 3
+    sides = [layout.lines[i].text[0] == "R" for i in layout.order]
+    assert sides == sorted(sides)
+
+
+@pytest.mark.parametrize(("numbers", "across"), [
+    ((121, 122, 123, 124), True),      # the Gambit book
+    ((28, 30, 29, 31), False),         # the Caldeira
+    ((None, 177, 178, None), True),    # two captions claimed elsewhere
+    ((121, None, None, 124), False),   # both orders explain these
+    ((121, 722, 123, 124), True),      # one number misread
+])
+def test_a_grid_of_boards_is_read_as_its_numbers_run(numbers, across):
+    places = [(50.0, 70.0), (320.0, 70.0), (50.0, 400.0), (320.0, 400.0)]
+    boards = tuple(BBox.from_edges(x, y, x + 200.0, y + 200.0) for x, y in places)
+    lines = []
+    for k, ((x, y), number) in enumerate(zip(places, numbers, strict=True)):
+        lines.append(line(f"{number or 'sem'} T{k}", x, y + 210.0))
+        lines += [line(f"text T{k}", x, y + 210.0 + 16.0 * i, width=230.0) for i in (1, 2, 3)]
+    layout = analyze_page(LayoutInput(page_box=PAGE, lines=tuple(lines), diagrams=boards))
+    assert bool(layout.signals["grid_breaks"]) is across
+    order = list(dict.fromkeys(layout.lines[i].text[-2:] for i in layout.order))
+    assert order == (["T0", "T1", "T2", "T3"] if across else ["T0", "T2", "T1", "T3"])
+
+
+def test_the_column_edge_goes_where_no_line_crosses():
+    """A short left column: the tolerance let the gutter run into it."""
+    left = [line(f"L{i:02d}", 50.0, 400.0 + 16.0 * i, width=40.0 if i > 1 else 230.0)
+            for i in range(6)]
+    right = _column("R", 320.0, range(36))
+    layout = analyze_page(LayoutInput(page_box=PAGE, lines=tuple(left + right)))
+    assert layout.column_count == 2
+    assert 280.0 < layout.columns[0].box.x1 < 320.0
+
+
 def test_reading_order_is_deterministic():
     page = two_column_page()
     orders = [analyze_page(page).order for _ in range(5)]

@@ -271,13 +271,12 @@ def test_reading_order_gate_sees_a_scrambled_column(tmp_path, monkeypatch):
     """Vitality: reading the right column first must fail the gate."""
     from caissa.ocr.layout import analyze
 
-    real = analyze.reading_order
+    real = analyze._order_by_column
 
-    def scrambled(lines, indices, page_box, config=None):
-        order = real(lines, indices, page_box, config)
-        return list(reversed(order))
+    def scrambled(*args):
+        return list(reversed(real(*args)))
 
-    monkeypatch.setattr(analyze, "reading_order", scrambled)
+    monkeypatch.setattr(analyze, "_order_by_column", scrambled)
     blob, expected_pages = _two_column_book(seed=7, pages=6)
     path = tmp_path / "colunas-sabotadas.pdf"
     path.write_bytes(blob)

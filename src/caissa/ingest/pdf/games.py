@@ -44,6 +44,7 @@ __all__ = ["GamesReport", "attach_games", "game_from_paragraph", "is_invention"]
 
 MOVETEXT_STYLE = "Movetext"
 _NUMBER = re.compile(r"^\d{1,3}\s*(?:\.{1,3}|…)?$")
+_SQUARE = re.compile(r"[a-h][1-8]")
 EMPTY_BOARD = "8/8/8/8/8/8/8/8"
 #: A line needs at least this many legal moves in a row to be called a game.
 MIN_CHAINED_MOVES = 2
@@ -228,6 +229,8 @@ def game_from_paragraph(
     if mismatch is not None:
         return None, mismatch
     report = repair_movetext(run.text, start_fen=start_fen)
+    if any(_SQUARE.search(token.raw) for token in report.skipped):
+        return None, "no_chain"  # ``£h3``: a piece the font hides; the game would have a hole
     moves = _accepted(report)
     if len(moves) < MIN_CHAINED_MOVES:
         return None, "no_chain"

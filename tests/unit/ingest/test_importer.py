@@ -31,6 +31,7 @@ from caissa.ingest.pdf.textlayer import PageText, TextLine, TextSpan
 from .conftest import (
     BODY_SIZE,
     COLUMN_CHARS,
+    COLUMN_LEFT,
     COLUMN_RIGHT,
     LEADING,
     LOREM,
@@ -268,6 +269,71 @@ def test_a_diagram_that_opens_the_right_column_follows_the_left_one(pdf_file, he
     ]
     left = [f"Esquerda {i}" for i in range(6)]
     assert flow == [*left, "diagrama", "Direita 0", "Direita 1"]
+
+
+def test_boards_numbered_across_come_before_their_own_text(pdf_file):
+    """Gambit p. 37: 121, 122 over 123, 124, each with its text under it."""
+    places = [(x, y) for y in (90.0, 420.0) for x in (COLUMN_LEFT, COLUMN_RIGHT)]
+    spec = PageSpec()
+    for number, (x, y) in enumerate(places, start=121):
+        spec.items += lines_of(
+            f"{number} Problema. {LOREM}", x=x, y=y + 185.0, width_chars=COLUMN_CHARS,
+            size=BODY_SIZE, leading=LEADING, indent_first=0.0)
+    hits = [DiagramHit(box=(x + 20, y, x + 180, y + 160.0)) for x, y in places]
+
+    document = import_pdf(
+        pdf_file([spec]), PdfImportOptions(diagram_finder=lambda *_: hits)).document
+    flow = [
+        "diagrama" if isinstance(block, Diagram) else plain_text(block.content).split()[0]
+        for block in document.body
+        if isinstance(block, (Diagram, Paragraph))
+    ]
+    flow = [word for word in flow if word == "diagrama" or word.isdigit()]
+    assert flow == ["diagrama", "121", "diagrama", "122", "diagrama", "123", "diagrama", "124"]
+
+
+def test_a_column_of_one_board_and_one_short_line_is_a_column():
+    """Caldeira p. 76, as measured: its line joined the first one of the left column."""
+    from caissa.ingest.pdf.paragraphs import ParagraphConfig, _columns_are_real
+    from caissa.ocr.layout.analyze import LayoutInput, LayoutLine, analyze_page
+    from caissa.ocr.types import BBox
+
+    left = [(47, 264, 74), (62, 506, 211), (47, 520, 211), (47, 534, 101),
+            (47, 548, 210), (47, 562, 210), (47, 577, 100)]
+    lines = [LayoutLine(BBox.from_edges(x0, y, x1, y + 14.0), "x" * ((x1 - x0) // 5))
+             for x0, y, x1 in [*left, (224, 264, 296)]]
+    boards = (BBox(194, 85, 182, 158), BBox(53, 86, 152, 157), BBox(51, 328, 152, 156))
+    layout = analyze_page(LayoutInput(BBox(0, 0, 429, 642), tuple(lines), diagrams=boards))
+    assert [column.line_indices for column in layout.columns] == [tuple(range(7)), (7,)]
+    assert _columns_are_real(layout, ParagraphConfig(), boards)
+
+
+def test_a_table_of_short_cells_is_read_row_by_row(pdf_file):
+    """Schiller p. 202: number and player on the left, the rest on the right."""
+    spec = PageSpec()
+    for i in range(20):
+        spec.text(f"{269 + i} Fischer", COLUMN_LEFT, 90.0 + 20 * i, size=BODY_SIZE)
+        spec.text("New York 1957 Rxe6 Rxe6 330", COLUMN_RIGHT, 90.0 + 20 * i, size=BODY_SIZE)
+    text = " ".join(paragraphs_of(import_pdf(pdf_file([spec])).document))
+    assert text.index("269 Fischer") < text.index("New York") < text.index("270 Fischer")
+
+
+@pytest.mark.parametrize(("gap", "real"), [(1.0, False), (14.0, True)])
+def test_lines_that_run_on_across_the_gutter_say_there_is_none(gap, real):
+    """Chernev: a figurine font breaks full lines where a move table has its gaps."""
+    from caissa.ingest.pdf.paragraphs import ParagraphConfig, _columns_are_real
+    from caissa.ocr.layout.analyze import LayoutInput, LayoutLine, analyze_page
+    from caissa.ocr.types import BBox
+
+    lines = []
+    for i in range(30):
+        y = 80.0 + 14.0 * i
+        end = 290.0 if i % 10 else 304.0 - gap
+        lines.append(LayoutLine(BBox(60.0, y, end - 60.0, 11.0), "palavras da esquerda " * 2))
+        lines.append(LayoutLine(BBox(304.0, y, 230.0, 11.0), "palavras da direita " * 2))
+    layout = analyze_page(LayoutInput(BBox(0.0, 0.0, 595.0, 842.0), tuple(lines)))
+    assert layout.column_count == 2
+    assert _columns_are_real(layout, ParagraphConfig()) is real
 
 
 def test_a_cancel_during_the_survey_returns_an_empty_document_marked_canceled(pdf_file):
