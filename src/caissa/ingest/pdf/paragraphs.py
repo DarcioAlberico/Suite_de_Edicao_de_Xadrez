@@ -57,6 +57,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 from typing import Final
 
 from caissa.ingest.pdf.document import OutlineEntry
@@ -133,6 +134,10 @@ _RUN_ON_LINES: Final = 2
 #: in the Chernev, where a narrow gutter leaves 0.8 (Pachman) or, once on a
 #: page of Euwe 7, 0.47.
 _RUN_ON_GAP: Final = 0.2
+#: The number of an item of a list, alone in its cell: ``52``, ``52.``.
+_ITEM_NUMBER: Final = re.compile(r"(\d{1,4})\.?")
+#: Fewer numbers than this under each other are not a column of them.
+_MIN_ITEMS: Final = 3
 
 
 # --------------------------------------------------------------------------- #
@@ -547,6 +552,44 @@ def _fragments_across(layout: PageLayout) -> int:
     return count
 
 
+def _numbered_halves(layout: PageLayout) -> tuple[BBox, ...]:
+    """The columns of a list of numbered answers, each number apart from its text.
+
+    Caldeira p. 186 prints 52-81 and their answers, then 82-106 and theirs:
+    four columns to the eye of the gutter detector, two to the reader.  The
+    numbers say so, for they run on from one column of them into the next.
+    Empty for anything else.
+    """
+    starts: list[int] = []
+    last = 0
+    for k, column in enumerate(layout.columns):
+        lines = sorted((layout.lines[i] for i in column.line_indices), key=lambda ln: ln.box.y0)
+        numbers = [int(m[1]) for ln in lines if (m := _ITEM_NUMBER.fullmatch(ln.text.strip()))]
+        if len(numbers) < max(_MIN_ITEMS, 0.8 * len(lines)):
+            continue
+        if any(b <= a for a, b in pairwise([last, *numbers])):
+            return ()
+        starts.append(k)
+        last = numbers[-1]
+    spans = [layout.columns[a:b] for a, b in pairwise([*starts, len(layout.columns)])]
+    # Every column of numbers has its text on the right: the page numbers of a
+    # table of contents run on from those of its chapters, and have none.
+    if len(spans) < 2 or starts[0] != 0 or min(map(len, spans)) < 2:  # noqa: PLR2004
+        return ()
+    # What is printed across the halves -- the title of p. 185 -- is over or
+    # under them, not in one.
+    first = min(layout.lines[i].box.y0 for i in layout.columns[0].line_indices)
+    across = [
+        line.box
+        for line in layout.lines
+        if any(line.box.x0 < span[0].box.x0 < line.box.x1 for span in spans[1:])
+    ]
+    top = max((b.y1 for b in across if b.y0 < first), default=layout.page_box.y0)
+    foot = min((b.y0 for b in across if b.y0 >= first), default=layout.page_box.y1)
+    halves = [BBox.from_edges(span[0].box.x0, top, span[-1].box.x1, foot) for span in spans]
+    return tuple(halves)
+
+
 def _columns_are_real(
     layout: PageLayout, config: ParagraphConfig, boards: Sequence[BBox] = ()
 ) -> bool:
@@ -718,8 +761,13 @@ def layout_page(
         # prose, which spans them, was excluded from the vote as "spanning
         # lines".  Character mass tells the two apart: real columns hold the
         # bulk of the page's characters inside them.
-        single = replace(config.layout, max_columns=1)
-        layout = analyze_page(layout_input, config=single, furniture=furniture)
+        halves = _numbered_halves(layout)
+        layout = analyze_page(
+            replace(layout_input, columns=halves),
+            config=config.layout if halves else replace(config.layout, max_columns=1),
+            furniture=furniture,
+        )
+        layout = replace(layout, signals={**layout.signals, "numbered_halves": bool(halves)})
     rows = _build_rows(prose_lines, layout, frame.index, inline_hosts, config)
     heights = [r.box[3] - r.box[1] for r in rows]
     mean_h = sum(heights) / len(heights) if heights else 12.0
@@ -1019,6 +1067,15 @@ class ParagraphBuilder:
 
     def _should_start(self, row: Row, page: PageRows) -> bool:
         block = self._open
+        in_half = row.column >= 0 and page.layout.signals.get("numbered_halves")
+        if block is not None and in_half:
+            # Numbered answers hang from their numbers: an answer wraps to the
+            # right of its own, and the next one opens under it.
+            return (
+                row.kind is not block.kind
+                or (row.page_index, row.column) != (block.last_page, block.column)
+                or row.box[0] <= self._left + self.config.indent_pt
+            )
         if (
             block is None
             or row.kind is not block.kind
