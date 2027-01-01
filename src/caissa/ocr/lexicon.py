@@ -71,6 +71,7 @@ __all__ = [
     "reset_lexicon_cache",
     "normalise_lang",
     "lexicon_for",
+    "is_word",
     "tokenize",
     "is_chess_notation",
     "dictionary_hit_rate",
@@ -491,6 +492,11 @@ def _known(token: str, words: frozenset[str], langs: tuple[str, ...] = ()) -> bo
             if stem in words:
                 return True
     return False
+
+
+def is_word(token: str, langs: tuple[str, ...] = ()) -> bool:
+    """Is ``token`` a word of ``langs`` (of any supported language, when empty)?"""
+    return bool(token) and _known(token, _folded_lexicon(langs), langs)
 
 
 def dictionary_hit_rate(text: str, langs: tuple[str, ...] = ()) -> tuple[float, int]:

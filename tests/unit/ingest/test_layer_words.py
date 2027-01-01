@@ -1,0 +1,87 @@
+"""The layer's words on the page the glyph reader read."""
+
+from __future__ import annotations
+
+import pytest
+
+from caissa.ingest.pdf.geometry import PageFrame
+from caissa.ingest.pdf.layer_words import with_layer_words
+from caissa.ingest.pdf.textlayer import PageText, TextLine, TextSpan
+
+ENG = ("eng",)
+
+
+def _page(*rows: str | tuple[TextSpan, ...]) -> PageText:
+    lines = []
+    for i, row in enumerate(rows):
+        box = (50.0, 100.0 + 20 * i, 350.0, 112.0 + 20 * i)
+        spans = row if isinstance(row, tuple) else (TextSpan(text=row, box=box),)
+        lines.append(TextLine(box=box, spans=spans, block_index=i))
+    return PageText(frame=PageFrame(0, 400.0, 600.0), lines=tuple(lines))
+
+
+def _layer(*rows: str) -> list[tuple[float, float, float, float, str]]:
+    return [(50.0 + 20 * k, 101.0 + 20 * i, 68.0 + 20 * k, 111.0 + 20 * i, word)
+            for i, row in enumerate(rows) for k, word in enumerate(row.split())]
+
+
+def _mended(read: str, layer: str) -> str:
+    return with_layer_words(_page(read), _layer(layer), ENG).lines[0].text
+
+
+@pytest.mark.parametrize(("read", "layer", "expected"), [
+    ("with his rcok, but", "with his rook, but", "with his rook, but"),
+    ("disldgeßlack's rcok from", "dislodge Black's rook from", "dislodge Black's rook from"),
+    ("afunnyand sharp line", "a funny and sharp line", "a funny and sharp line"),
+    ("the queeningofthepawn now", "the queening of the pawn now", "the queening of the pawn now"),
+    ("the a.file is open", "the a-file is open", "the a-file is open"),
+])
+def test_a_word_only_the_layer_has_is_taken(read, layer, expected):
+    assert _mended(read, layer) == expected
+
+
+@pytest.mark.parametrize(("read", "layer"), [
+    # The reader's is a word already, whatever the layer says.
+    ("with his book but", "with his rook but"),
+    # Neither is one, or the two do not look alike.
+    ("the Zqvrt line", "the Zqvkt line"),
+    ("the xqzw line", "the bishop line"),
+    # A word of the layer's too many, or one missing.
+    ("he exacxly knew", "he rived exactly knew"),
+    ("the queeningofthepawn now", "the of the pawn now"),
+    # A move, a figurine, a lost glyph.
+    ("then ♗el+ wins", "then tel+ wins"),
+    ("play 1 ♔d6? now", "play 1 \ufffdd6? now"),
+])
+def test_everything_else_stays_as_read(read, layer):
+    assert _mended(read, layer) == read
+
+
+def test_the_misread_move_number_beside_a_word_is_not_eaten():
+    assert _mended("ampie l ♔e1 ♔e3", "ample 1 \ufffde1 \ufffde3") == "ample l ♔e1 ♔e3"
+
+
+def test_a_word_broken_at_the_end_of_the_line_is_judged_whole():
+    page = with_layer_words(_page("this pr", "sition is lost"),
+                            _layer("this po-", "sition is lost"), ENG)
+    assert [line.text for line in page.lines] == ["this po-", "sition is lost"]
+
+
+def test_a_word_the_reader_already_joined_is_not_broken_again():
+    page = with_layer_words(_page("a mistake allowing", "the draw"),
+                            _layer("a mistake al-", "lowing the draw"), ENG)
+    assert [line.text for line in page.lines] == ["a mistake allowing", "the draw"]
+
+
+def test_the_styles_of_the_line_are_kept():
+    box = (50.0, 100.0, 350.0, 112.0)
+    page = _page((TextSpan(text="with his ", box=box), TextSpan(text="rcok", box=box, bold=True),
+                  TextSpan(text=" now", box=box)))
+    spans = with_layer_words(page, _layer("with his rook now"), ENG).lines[0].spans
+    assert [(s.text, s.bold) for s in spans] == [
+        ("with his ", False), ("rook", True), (" now", False)]
+
+
+def test_a_page_without_a_layer_is_left_alone():
+    page = _page("with his rcok")
+    assert with_layer_words(page, [], ENG) == page

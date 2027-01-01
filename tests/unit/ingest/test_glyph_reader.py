@@ -98,11 +98,15 @@ class _FakeReader(TrunkPageReader):
 
     calls: list[int]
 
+    def __init__(self, text: str = "lido pelo glifo") -> None:
+        super().__init__()
+        self.text = text
+
     def __call__(self, page, frame, verdict):  # type: ignore[override]
         self.pages_read.append(frame.index)
         box = (72.0, 100.0, 300.0, 112.0)
         return PageText(frame=frame, lines=(TextLine(
-            box=box, spans=(TextSpan(text="lido pelo glifo", box=box, size=10.0,
+            box=box, spans=(TextSpan(text=self.text, box=box, size=10.0,
                                      confidence=0.8, engine="glifo"),)),), source="glifo")
 
 
@@ -152,3 +156,18 @@ def test_an_unknown_reader_name_is_refused(pdf_file):
     path = pdf_file([spec])
     with pytest.raises(ValueError, match="page_reader"):
         import_pdf(path, PdfImportOptions(detect_diagrams=False, page_reader="tesseract"))
+
+
+def test_the_layer_mends_the_prose_of_the_page_it_lost(pdf_file, monkeypatch):
+    """The reader's moves and the layer's words, on the same page."""
+    import caissa.ingest.pdf.importer as module
+
+    monkeypatch.setattr(module, "layer_words",
+                        lambda _page: [(72.0, 101.0, 90.0, 111.0, "read"),
+                                       (95.0, 101.0, 120.0, 111.0, "pelo"),
+                                       (125.0, 101.0, 150.0, 111.0, "bishop")])
+    reader = _FakeReader(text="lido pelo bisbop")
+    monkeypatch.setattr(TrunkPageReader, "build", classmethod(lambda _cls, **_kw: (reader, None)))
+    path = pdf_file([PageSpec(images=[(0.0, 0.0, 612.0, 792.0, 200, 260)])])
+    result = import_pdf(path, PdfImportOptions(detect_diagrams=False, page_reader="glifo"))
+    assert plain_text(result.document.body[0].content) == "lido pelo bishop"
