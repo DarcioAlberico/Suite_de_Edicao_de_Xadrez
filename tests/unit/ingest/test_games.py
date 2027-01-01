@@ -79,6 +79,16 @@ def test_a_line_that_does_not_start_from_the_position_is_kept():
     assert why == "short"
 
 
+def test_a_line_with_moves_the_reader_cannot_name_is_kept_whole():
+    """Caldeira p. 164: a figurine font read as ``£ ¢ ¥`` left 1...gxf5 2.exf5."""
+    fen = "2rb1rk1/3q1p1p/p2p1Pp1/1b2pNP1/4P3/8/PPP3QP/1K1R2R1 b - - 0 1"
+    kept, why = game_from_paragraph(_movetext("25...gxf5 26.£h3 ¢h8 27.exf5 ¥e2"), fen)
+    assert kept is None
+    assert why == "no_chain"
+    score, _ = game_from_paragraph(_movetext("25...gxf5 26.♕h3 ♔h8 27.exf5 ♗e2"), fen)
+    assert _sans(score) == ["gxf5", "Qh3", "Kh8", "exf5", "Be2"]
+
+
 def test_attach_games_joins_a_column_and_carries_the_position_on():
     blocks = [
         _diagram(FEN),

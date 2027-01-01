@@ -127,6 +127,12 @@ _MEASURE_SLACK_PT: Final = 4.0
 #: Two rows are "the same size" within this much.
 _HALF_POINT: Final = 0.6
 _MEASURE_SLACK_FRAC: Final = 0.03
+#: This many lines running on across a "gutter" say there is none.
+_RUN_ON_LINES: Final = 2
+#: Fragments of one line touch within this share of its height: at most 0.11
+#: in the Chernev, where a narrow gutter leaves 0.8 (Pachman) or, once on a
+#: page of Euwe 7, 0.47.
+_RUN_ON_GAP: Final = 0.2
 
 
 # --------------------------------------------------------------------------- #
@@ -178,6 +184,9 @@ class ParagraphConfig:
     #: The text of a real column spans at least this share of the page's
     #: text width; the cells of a move table span a few percent.
     column_width_min_frac: float = 0.18
+    #: Fewer characters a line than this, on a page with no diagram, are the
+    #: cells of a table (see :func:`_columns_are_real`).
+    column_min_chars: float = 12.0
     #: Join a paragraph across a page break when the rules say it continues.
     join_pages: bool = True
     #: Heading must be at least this much larger than the body (mirrors
@@ -517,7 +526,30 @@ def is_axis_label_near(
     return False
 
 
-def _columns_are_real(layout: PageLayout, config: ParagraphConfig) -> bool:
+def _fragments_across(layout: PageLayout) -> int:
+    """How many lines go on, without a gap, from one column into the next."""
+    column_of = {i: column.index for column in layout.columns for i in column.line_indices}
+    members = sorted(column_of, key=lambda i: layout.lines[i].box.x0)
+    count = 0
+    for n, i in enumerate(members):
+        a = layout.lines[i].box
+        for j in members[n + 1 :]:
+            b = layout.lines[j].box
+            if b.x0 - a.x1 > _RUN_ON_GAP * a.h:
+                break
+            if (
+                column_of[j] != column_of[i]
+                and b.x0 > a.cx
+                and abs(b.cy - a.cy) < 0.5 * min(a.h, b.h)
+            ):
+                count += 1
+                break
+    return count
+
+
+def _columns_are_real(
+    layout: PageLayout, config: ParagraphConfig, boards: Sequence[BBox] = ()
+) -> bool:
     """Are the detected columns text columns, or the cells of a move table?
 
     Two tests, both needed.  *Mass*: a page whose wide lines (spanning the
@@ -535,7 +567,19 @@ def _columns_are_real(layout: PageLayout, config: ParagraphConfig) -> bool:
     pair above, measured on the collection: 3 of 552 sampled pages keep a
     move table as three columns (all Chernev), and no two-column page is
     lost.
+
+    A column is as wide as what is printed in it, its ``boards`` included: the
+    right column of Caldeira p. 76 is a diagram over one short line.  And no
+    line runs on from one column into the next: where a figurine font breaks
+    the full lines of the Chernev into fragments, the fragments touch.
+
+    And its lines are text: the "left column" of the results tables of the
+    Schiller (269, Fischer-, Mednis) runs 9 characters a line, the contents
+    page of the Gunderam 4, the narrowest text column of 14 books 17.  Only
+    where there is no diagram: captions under boards are as short.
     """
+    if _fragments_across(layout) >= _RUN_ON_LINES:
+        return False
     in_column = 0
     text_x0 = min((line.box.x0 for line in layout.lines if line.text.strip()), default=0.0)
     text_x1 = max((line.box.x1 for line in layout.lines if line.text.strip()), default=0.0)
@@ -543,8 +587,17 @@ def _columns_are_real(layout: PageLayout, config: ParagraphConfig) -> bool:
     for column in layout.columns:
         members = [layout.lines[i] for i in column.line_indices]
         in_column += sum(line.char_count for line in members)
+        if members and not boards:
+            tops: list[float] = []  # of the printed lines, each maybe in fragments
+            for box in sorted((m.box for m in members), key=lambda box: box.cy):
+                if not tops or box.cy - tops[-1] > 0.5 * box.h:
+                    tops.append(box.cy)
+            if sum(m.char_count for m in members) < config.column_min_chars * len(tops):
+                return False
         if members:
-            union = max(m.box.x1 for m in members) - min(m.box.x0 for m in members)
+            boxes = [m.box for m in members]
+            boxes += [b for b in boards if column.box.x0 <= b.cx <= column.box.x1]
+            union = max(b.x1 for b in boxes) - min(b.x0 for b in boxes)
             if union < config.column_width_min_frac * text_width:
                 return False
     total = sum(
@@ -648,11 +701,18 @@ def layout_page(
         rules=tuple(_to_bbox(r) for r in page.rules),
         page_index=frame.index,
         columns=tuple(_to_bbox(c) for c in page.columns),
+        captions=tuple(
+            LayoutLine(box=_to_bbox(line.box), text=line.text)
+            for line in page.lines
+            if line.box in taken
+        ),
     )
     layout = analyze_page(layout_input, config=config.layout, furniture=furniture)
     # Columns the reader handed over are not second-guessed: the trunk's page
     # reader measured them on the page's character boxes (its S-523 to S-526).
-    if not page.columns and layout.column_count > 1 and not _columns_are_real(layout, config):
+    if not page.columns and layout.column_count > 1 and not _columns_are_real(
+        layout, config, layout_input.diagrams
+    ):
         # The gutters were voted in by short fragments -- a tabular move list
         # ("21     ...     ♖f8-d8") on a single-column page -- while the
         # prose, which spans them, was excluded from the vote as "spanning

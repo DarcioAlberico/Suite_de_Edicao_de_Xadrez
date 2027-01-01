@@ -19,8 +19,8 @@ What it decides, in order:
 4.  **Footnotes** — a contiguous, smaller-set run at the foot of the page.
 5.  **Columns** — from a whitespace-gutter histogram that ignores lines wide
     enough to be spanning headings.
-6.  **Reading order** — recursive XY-cut, which handles the case columns alone
-    cannot: a headline spanning both columns, with two columns beneath it.
+6.  **Reading order** — column after column between the lines that span them,
+    or a recursive XY-cut where no column was found.
 7.  **Captions** — short lines adjacent to a figure or diagram, bound to it.
 
 ``_fingerprint`` and ``_is_page_number`` are ported from
@@ -46,8 +46,8 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from itertools import pairwise
-from typing import Any, Iterable, Mapping, Sequence
+from itertools import groupby, pairwise
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from ..types import BBox, OcrResult, RegionKind
 
@@ -74,6 +74,13 @@ __all__ = [
 
 _WS = re.compile(r"\s+")
 _DIGITS = re.compile(r"\d+")
+#: ``121``, ``Diagrama 28``, ``№756.`` (the Karpov's layer has ``N!!756.``)
+#: at the head of a line.  Not the number of a move, ``11.Bf4`` or ``14...c5``.
+_LEADING_NUMBER = re.compile(r"\s*(?:[^\s\d]{1,10}\s?)?(\d{1,4})[).]?(?:\s|$)")
+#: How far from a board its printed number may be, as a share of its height.
+_LABEL_REACH = 0.25
+#: A grid has at least this many rows, and columns, of more than one board.
+_GRID_SIDE = 2
 _ROMAN_ONLY = re.compile(r"^[ivxlcdm]+$", re.IGNORECASE)
 
 
@@ -153,6 +160,9 @@ class LayoutInput:
     #: trunk had measured two (short lines, a centred title crossing the
     #: gutter -- its S-523), and the two were interleaved line by line.
     columns: tuple[BBox, ...] = ()
+    #: Captions the diagrams have claimed: out of the flow, read for their
+    #: printed numbers only.
+    captions: tuple[LayoutLine, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -515,8 +525,17 @@ def _order_from_columns(lines: Sequence[LayoutLine], indices: Sequence[int],
     return order
 
 
+def _runs_up_to(values: Sequence[int], lo: int, hi: int, most: int) -> Iterator[tuple[int, int]]:
+    """The runs of ``values[lo:hi]`` that stay at ``most`` or under, as ``(start, stop)``."""
+    for low, run in groupby(range(lo, hi), key=lambda i: values[i] <= most):
+        if low:
+            positions = list(run)
+            yield positions[0], positions[-1] + 1
+
+
 def detect_columns(lines: Sequence[LayoutLine], page_box: BBox,
-                   config: LayoutConfig | None = None) -> list[Column]:
+                   config: LayoutConfig | None = None,
+                   boards: Sequence[BBox] = ()) -> list[Column]:
     """Split the page into columns at whitespace gutters.
 
     The histogram counts, for each horizontal position, how many lines cover it.
@@ -526,6 +545,10 @@ def detect_columns(lines: Sequence[LayoutLine], page_box: BBox,
     the page into the wrong reading order.  Lines wide enough to be spanning are
     therefore excluded from voting, and a small crossing tolerance remains for
     the stragglers.
+
+    ``boards`` -- the diagrams -- only say how wide the printed page is: with
+    one short line under a board on the right, the full lines of the left
+    column looked wide enough to span the page (Caldeira p. 76).
     """
     config = config or LayoutConfig()
     body = [l for l in lines if l.text.strip()]
@@ -533,6 +556,8 @@ def detect_columns(lines: Sequence[LayoutLine], page_box: BBox,
         return [Column(0, page_box, tuple(range(len(lines))))]
 
     left, right = _text_span(body, page_box)
+    left = min([left, *(b.x0 for b in boards)])
+    right = max([right, *(b.x1 for b in boards)])
     width = right - left
     if width <= 0:
         return [Column(0, page_box, tuple(range(len(lines))))]
@@ -579,7 +604,12 @@ def detect_columns(lines: Sequence[LayoutLine], page_box: BBox,
 
     edges = [0.0]
     for a, b in interior:
-        edges.append(left + (a + b) / 2.0 / scale)
+        # The tolerance lets a run reach into a column of few lines (Caldeira
+        # p. 110): the edge goes where the fewest lines cross, one stray line
+        # -- a folio in the gutter -- aside.
+        least = min(coverage[a:b]) + 1
+        start, stop = max(_runs_up_to(coverage, a, b, least), key=lambda run: run[1] - run[0])
+        edges.append(left + (start + stop) / 2.0 / scale)
     edges[0] = left
     edges.append(right)
 
@@ -613,6 +643,117 @@ def detect_columns(lines: Sequence[LayoutLine], page_box: BBox,
 # --------------------------------------------------------------------------- #
 # Reading order (recursive XY-cut)
 # --------------------------------------------------------------------------- #
+
+
+def _order_by_column(lines: Sequence[LayoutLine], indices: Sequence[int],
+                     columns: Sequence[Column], obstacles: Sequence[BBox] = (),
+                     page_breaks: Sequence[float] = ()) -> list[int]:
+    """Reading order of a page whose columns were detected.
+
+    Column after column between the lines that cross a gutter.  The XY-cut of
+    :func:`reading_order` only sees whitespace: the hole a diagram leaves is
+    wider than the gutter, so it cut across both columns (page 26 of the
+    Caldeira), and one short line in the gutter interleaved the two columns
+    line by line (Gambit p. 116).  ``obstacles`` -- diagrams and figures --
+    part the page as a crossing line does; the ``page_breaks``, of
+    :func:`_numbered_across` and :func:`_notes_break`, part it first.
+    """
+    def crosses(box: BBox, gutter: float, overhang: float) -> bool:
+        # A box that merely overhangs its column does not span the page.
+        inset = overhang * box.w
+        return box.x0 + inset < gutter < box.x1 - inset
+
+    def read(members: Sequence[int], gutters: Sequence[float]) -> list[int]:
+        # The gutter fewest things cross parts the page first, and what
+        # crosses another one stays on its own side of it: the move tables of
+        # Euwe 7, p. 30, make a false gutter in the left column, and the full
+        # lines around them say nothing about the right one.
+        if not gutters:
+            return sorted(members, key=lambda i: (lines[i].box.y0, lines[i].box.x0))
+        across = {g: [i for i in members if crosses(lines[i].box, g, 0.1)] for g in gutters}
+        gutter = min(gutters, key=lambda g: len(across[g]))
+        spanning = across[gutter]
+        breaks = [lines[i].box.cy for i in spanning]
+        breaks += [box.cy for box in obstacles if crosses(box, gutter, 0.25)]
+        bands: dict[int, tuple[list[int], list[int], list[int]]] = {}
+        for i in members:
+            box = lines[i].box
+            band = bands.setdefault(sum(y < box.cy for y in breaks), ([], [], []))
+            band[2 if i in spanning else int(box.cx > gutter)].append(i)
+        out: list[int] = []
+        for _, (left, right, over) in sorted(bands.items()):
+            out += read(left, [g for g in gutters if g < gutter])
+            out += read(right, [g for g in gutters if g > gutter])
+            out += read(over, ())
+        return out
+
+    gutters = [(a.box.x1 + b.box.x0) / 2.0 for a, b in pairwise(columns)]
+    rows: dict[int, list[int]] = {}
+    for i in indices:
+        rows.setdefault(sum(y < lines[i].box.cy for y in page_breaks), []).append(i)
+    return [i for _, members in sorted(rows.items()) for i in read(members, gutters)]
+
+
+def _notes_break(lines: Sequence[LayoutLine], indices: Sequence[int],
+                 columns: Sequence[Column], notes: set[int]) -> tuple[float, ...]:
+    """Where the notes at the foot of a page part from all of its columns.
+
+    The notes of the left column come after the right one too.  Small print in
+    both columns, or right under the text, is text: it stays in its column.
+    """
+    body = [lines[i].box for i in indices if i not in notes]
+    if not body or sum(not notes.isdisjoint(c.line_indices) for c in columns) != 1:
+        return ()
+    top = min(lines[i].box.y0 for i in notes)
+    foot = max(body, key=lambda box: box.y1)
+    return ((foot.y1 + top) / 2.0,) if top - foot.y1 > foot.h else ()
+
+
+def _numbered_across(lines: Sequence[LayoutLine], diagrams: Sequence[BBox]) -> tuple[float, ...]:
+    """Where the rows of a grid of diagrams part, if it is read row by row.
+
+    The same four boards on a page run 121, 122 / 123, 124 in the Gambit book
+    and 28, 29 / 30, 31 down the columns in the Caldeira: only the printed
+    numbers tell.  Each board takes the number that opens the first line under
+    it, or the last one above it.  Empty for any other page.
+    """
+    def group(place: Callable[[BBox], float]) -> list[list[BBox]]:
+        out: list[list[BBox]] = []
+        for board in sorted(diagrams, key=place):
+            if out and place(board) - place(out[-1][0]) < board.h / 2:
+                out[-1].append(board)
+            else:
+                out.append([board])
+        return out
+
+    rows, down = group(lambda b: b.cy), group(lambda b: b.cx)
+    if min(sum(len(boards) > 1 for boards in grid) for grid in (rows, down)) < _GRID_SIDE:
+        return ()
+    numbered = [(line.box, int(m.group(1))) for line in lines
+                if (m := _LEADING_NUMBER.match(line.text))]
+
+    def label(board: BBox, *, under: bool) -> int | None:
+        reach = _LABEL_REACH * board.h
+        near = [(abs(box.cy - board.cy), number) for box, number in numbered
+                if board.x0 - reach <= box.cx <= board.x1
+                and (box.cy > board.cy) is under
+                and abs(abs(box.cy - board.cy) - board.h / 2) <= reach]
+        return min(near)[1] if near else None
+
+    def in_sequence(grid: list[list[BBox]], place: Callable[[BBox], float],
+                    *, under: bool) -> int:
+        # How many boards agree on the number the grid starts at; one misread
+        # number does not break the sequence.
+        found = [label(b, under=under) for boards in grid for b in sorted(boards, key=place)]
+        starts = Counter(n - k for k, n in enumerate(found) if n is not None)
+        return max(starts.values(), default=0)
+
+    for under in (True, False):
+        across = in_sequence(rows, lambda b: b.cx, under=under)
+        if across > max(1, in_sequence(down, lambda b: b.cy, under=under)):
+            return tuple(min(b.y0 for b in low) if under else max(b.y1 for b in top)
+                         for top, low in pairwise(rows))
+    return ()
 
 
 def _largest_gap(intervals: Sequence[tuple[float, float]],
@@ -988,7 +1129,7 @@ def analyze_page(page: LayoutInput, *,
         notes.append(f"colunas dadas pelo leitor: {len(page.columns)}")
     else:
         columns = detect_columns([lines[i] for i in body_indices],
-                                 page.page_box, config)
+                                 page.page_box, config, page.diagrams)
     # detect_columns indexes into the subset; map back to page indices.
     columns = [
         Column(index=c.index, box=c.box,
@@ -996,6 +1137,10 @@ def analyze_page(page: LayoutInput, *,
                                   if j < len(body_indices)))
         for c in columns
     ]
+    grid_breaks: tuple[float, ...] = ()
+    if not page.columns:
+        grid_breaks = _numbered_across(
+            [*(lines[i] for i in body_indices), *page.captions], page.diagrams)
     if page.columns:
         body_lines = [lines[i] for i in body_indices]
         local = _order_from_columns(body_lines, range(len(body_lines)), [
@@ -1004,6 +1149,10 @@ def analyze_page(page: LayoutInput, *,
             for c in columns
         ])
         order = [body_indices[j] for j in local]
+    elif len(columns) > 1:
+        order = _order_by_column(
+            lines, body_indices, columns, (*page.diagrams, *page.figures),
+            (*grid_breaks, *_notes_break(lines, body_indices, columns, footnotes)))
     else:
         order = reading_order(lines, body_indices, page.page_box, config)
 
@@ -1030,6 +1179,7 @@ def analyze_page(page: LayoutInput, *,
         "captions": len(captions),
         "furniture": sum(1 for k in kinds if k.is_furniture),
         "body_font_size": body_size,
+        "grid_breaks": grid_breaks,
     }
     return PageLayout(
         page_box=page.page_box,

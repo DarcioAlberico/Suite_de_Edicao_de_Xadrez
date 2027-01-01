@@ -1449,8 +1449,11 @@ class PdfImporter:
             slots.setdefault(slot_for(image.box), []).append(_FigureEntry(index, image))
         for hit, context in zip(hits, contexts, strict=True):
             slots.setdefault(slot_for(hit.box), []).append(_DiagramEntry(index, hit, context))
+        breaks = rows.layout.signals.get("grid_breaks")
         for items in slots.values():
             _sort_like_a_reader(items)
+            if breaks:
+                items.sort(key=lambda e: _band_of(_entry_box(e), breaks))
         return slots
 
     @staticmethod
@@ -1968,6 +1971,11 @@ def _review_item_dict(item: ReviewItem) -> dict[str, Any]:
     }
 
 
+def _band_of(box: RectT, breaks: Sequence[float]) -> int:
+    """The row of a grid of boards ``box`` is in, from where the rows part."""
+    return sum(y < (box[1] + box[3]) / 2.0 for y in breaks)
+
+
 def _slot_for_box(rows: PageRows, box: RectT) -> int:
     """Index of the row ``box`` follows in reading order; ``-1`` for none.
 
@@ -1976,6 +1984,12 @@ def _slot_for_box(rows: PageRows, box: RectT) -> int:
     right column of page 24 and came out before the left one.
     """
     column = _column_of(rows, box)
+    if breaks := rows.layout.signals.get("grid_breaks"):
+        # Boards read row by row: after what comes before it in the grid.
+        here = _band_of(box, breaks), column
+        return max((r for r, row in enumerate(rows.rows)
+                    if (at := (_band_of(row.box, breaks), row.column)) < here
+                    or (at == here and row.box[1] <= box[1])), default=-1)
     best = -1
     for r, row in enumerate(rows.rows):
         if row.box[1] <= box[1] and (row.column == -1 or column in (-1, row.column)):
