@@ -843,7 +843,7 @@ class PdfImporter:
                 for line in text.lines
                 if not line.is_diagram
             ]
-            self._furniture.observe(lines, page_box)
+            self._furniture.observe(lines, page_box, index)
             for line in lines:
                 size = round(line.font_size, 1)
                 if size > 0:

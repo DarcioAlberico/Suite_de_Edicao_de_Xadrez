@@ -14,8 +14,10 @@ import with 0 diagrams and "nada para rever".  Pinned here, without a model:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from caissa.ingest.pdf import PdfImportOptions, finders
@@ -122,3 +124,26 @@ def test_without_any_classifier_the_finder_locates_and_says_so(monkeypatch, capl
     with caplog.at_level("WARNING", logger="caissa.ingest.pdf.finders"):
         assert finders.shared_classifier() is None
     assert any("Classificador indisponível" in r.getMessage() for r in caplog.records)
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    bbox_pdf: tuple[float, float, float, float]
+    board_rgb: object = None
+
+
+@pytest.mark.parametrize(("first", "again", "expected"), [
+    # A board only the second look saw.
+    ([(50, 50, 180, 180)], [(50, 50, 180, 180), (210, 300, 340, 430)],
+     [(50, 50, 180, 180), (210, 300, 340, 430)]),
+    # The whole of a board the first one cut.
+    ([(45, 205, 163, 338)], [(45, 205, 177, 338)], [(45, 205, 177, 338)]),
+    # A board seen whole is never replaced, nor is one by another cut.
+    ([(50, 50, 180, 180)], [(50, 50, 182, 181)], [(50, 50, 180, 180)]),
+    ([(45, 205, 163, 338)], [(45, 205, 160, 338)], [(45, 205, 163, 338)]),
+])
+def test_the_second_look_only_adds_or_completes(monkeypatch, first, again, expected):
+    monkeypatch.setattr(finders, "_board_pixels", lambda *_: "pixels")
+    out = finders._with_rescued([_Candidate(b) for b in first], [_Candidate(b) for b in again],
+                                np.zeros((1, 1, 3), np.uint8), 220)
+    assert [c.bbox_pdf for c in out] == expected
