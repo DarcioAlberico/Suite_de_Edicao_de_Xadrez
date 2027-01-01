@@ -53,7 +53,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from caissa.vision.detect.font_catalog import lookup_family
+from caissa.vision.detect.font_catalog import figurine_signs, lookup_family
 
 from ..lexicon import (
     dictionary_hit_rate,
@@ -671,7 +671,10 @@ class PdfTextLayerEngine(OcrEngineBase):
         return family is not None and family.kind == "diagram"
 
     def _prose_text(self, page: Any, clip: BBox | None) -> str:
-        """The page's text with every diagram-font span left out.
+        """The page's text as printed, with every diagram-font span left out.
+
+        ``KXd6`` in the face of the Polgar is a capture the page prints well:
+        read as it is stored, 122 pages of perfect moves were "broken CMap".
 
         Built from ``dict`` so spans can be judged by font; the ``text`` mode
         has no font information.  Lines are joined the way ``text`` mode
@@ -688,7 +691,9 @@ class PdfTextLayerEngine(OcrEngineBase):
                 continue
             for line in block.get("lines", []):
                 kept = [
-                    str(span.get("text", "") or "")
+                    str(span.get("text", "") or "").translate(
+                        figurine_signs(str(span.get("font", ""))) or {}
+                    )
                     for span in line.get("spans", [])
                     if not self._is_diagram_font(str(span.get("font", "")))
                 ]

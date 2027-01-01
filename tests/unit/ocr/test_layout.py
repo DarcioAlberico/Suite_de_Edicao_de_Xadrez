@@ -24,6 +24,7 @@ from caissa.ocr.layout.analyze import (
     detect_columns,
     fingerprint,
     is_page_number,
+    is_score_row,
     lines_from_pdf_page,
 )
 from caissa.ocr.types import BBox, RegionKind
@@ -119,6 +120,42 @@ def test_two_columns_are_found():
     left, right = columns
     assert left.box.x1 <= right.box.x0
     assert len(left.line_indices) == len(right.line_indices) == 20
+
+
+_SCORE = [("21. Tel—dl", "Lc8—d7"), ("22. Tdl—d2", "h5—h4"), ("23. Dg3—g4", "Pe7—f5"),
+          ("24. Ld3Xf 5", "e6xf 5"), ("25. Dg4—f 3", "Dd8—b6f"), ("26. Kgl—hl", "0—0—0")]
+
+
+def _score_at(x: float, rows=_SCORE) -> list[LayoutLine]:
+    return [line(text, x + dx, 70.0 + 18.0 * i, width=70.0)
+            for i, row in enumerate(rows) for dx, text in zip((0.0, 120.0), row, strict=True)]
+
+
+def test_the_gap_between_whites_moves_and_blacks_is_not_a_gutter():
+    """Mieses, *Blind Schaken*, p. 39: two columns of the page, a score in each."""
+    lines = [*_score_at(50.0), *_score_at(330.0)]
+    columns = detect_columns(lines, PAGE)
+    assert [len(c.line_indices) for c in columns] == [12, 12]
+
+
+@pytest.mark.parametrize("rows", [
+    [(f"{n}. Qh{n}+", f"{n + 20}. Rf{n}") for n in range(1, 8)],  # two lists of answers
+    [(f"{n}", f"Qh{n}+ Kf8 wins") for n in range(1, 8)],  # the number apart from its text
+    [(f"The rook on e{n} is", f"waiting for d{n}") for n in range(1, 8)],  # prose
+])
+def test_a_gutter_with_no_score_across_it_stays(rows):
+    assert len(detect_columns(_score_at(50.0, rows), PAGE)) == 2
+
+
+@pytest.mark.parametrize(("left", "right", "row"), [
+    ("10. ", "Pf3xd4 Pd7—c5", True), ("11.", "Tfl—el Lc8—d7", True),
+    ("24 . ....", "b4Xe3", True), ("27. c3—c4", ".......", True), ("9.", "o_o d7—d6", True),
+    ("1.", "pc7. Da4. 8 varianten van de", False), ("2.", "Pf6—d5 7. Pf3Xe5", False),
+    ("1.", "Belgrade Gambit", False), ("21. Nf3", "37. Qg6", False),
+    ("1. e4", "Weiß steht gut", False), ("2.", "Bauern - Endspiele", False),
+])
+def test_the_cells_of_a_score_are_told_from_a_numbered_title(left, right, row):
+    assert is_score_row(left, right) is row
 
 
 def test_a_single_column_page_is_one_column():

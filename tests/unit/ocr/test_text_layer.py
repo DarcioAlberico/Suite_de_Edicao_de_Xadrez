@@ -26,7 +26,7 @@ from caissa.ocr.engines.pdf_text_layer import (
     inspect_fonts,
     parse_tounicode,
 )
-from caissa.ocr.lexicon import script_profile, modelled_script_share
+from caissa.ocr.lexicon import mangled_move_ratio, modelled_script_share, script_profile
 
 from .conftest import (
     blank_pdf,
@@ -154,6 +154,22 @@ def test_a_good_text_layer_is_accepted():
 
 
 @requires_font
+def test_a_page_of_games_in_the_skak_face_is_not_a_broken_layer():
+    """Polgar pp. 720-980: ``KXd6`` is how the face keeps ``♔×d6``, and no damage."""
+    line = [("CMBX12", "4640 1 d4 d5 2 c4 d"), ("SkakNew-Figurine-Bold", "X"), ("CMBX12", "c4 "),
+            ("SkakNew-Figurine-Bold", "KX"), ("CMBX12", "d6"), ("SkakNew-Figurine", "m"),
+            ("SkakNew-Diagram", "ZpZ")]
+
+    class Page:
+        def get_text(self, *args, **kwargs):
+            spans = [{"font": font, "text": text} for font, text in line]
+            return {"blocks": [{"type": 0, "lines": [{"spans": spans}]}]}
+
+    text = PdfTextLayerEngine()._prose_text(Page(), None)
+    assert text == "4640 1 d4 d5 2 c4 dxc4 ♔xd6#"
+    assert mangled_move_ratio(text) == (0.0, 5)
+
+
 def test_a_deleted_cmap_is_rejected():
     """The failure this front exists to catch (SPEC §7.1 level 0)."""
     doc = break_tounicode(build_pdf(), mode="delete")

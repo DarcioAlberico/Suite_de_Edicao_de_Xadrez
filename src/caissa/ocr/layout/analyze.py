@@ -65,6 +65,7 @@ __all__ = [
     "lines_from_result",
     "fingerprint",
     "is_page_number",
+    "is_score_row",
 ]
 
 
@@ -533,6 +534,69 @@ def _runs_up_to(values: Sequence[int], lo: int, hi: int, most: int) -> Iterator[
             yield positions[0], positions[-1] + 1
 
 
+#: A move at the start of a cell.  Loose on purpose -- a scanned layer reads
+#: ``Kal-bt`` for ``Ka1-b1`` -- but with a digit, a dash or a capture near, as
+#: no word has.
+_MOVE_CELL = (
+    r"(?:(?=.{0,8}[1-8xX×:–—-])[^\W\d]?[a-h]?\s?\w?\W?\s?[a-h]\s?[1-8lIStf]"
+    r"|[0OoQ]\s?[\W_]+\s?[0OoQ]|[.…_]{3})"
+)
+#: White's side of a printed score: the number, then a move or the dots of one.
+_WHITE_CELL = re.compile(rf"\W*\d{{1,3}}\s*\W{{0,3}}\s*(?:{_MOVE_CELL}|[.…\s]{{3}})")
+#: Black's: a move and nothing before it, above all no number.
+_BLACK_CELL = re.compile(rf"\W{{0,2}}{_MOVE_CELL}")
+#: What no cell holds: a word of prose, or the number of another row.
+_NOT_A_CELL = re.compile(r"[^\W\d_]{5,}|\d\.\s")
+_NUMBER_CELL = re.compile(r"\d{1,3}\W{0,2}")
+_MAX_WHITE_CELL = 22
+_MAX_BLACK_CELL = 14
+#: This many rows of a score across a gutter say it is the gap inside one.
+_MIN_SCORE_ROWS = 3
+
+
+def is_score_row(left: str, right: str) -> bool:
+    """Do these two pieces of a printed line make one row of a score?
+
+    ``21. Te1—d1`` and ``Lc8—d7``, or the number alone and what it numbers.
+    """
+    left, right = left.strip(), right.strip()
+    if not _BLACK_CELL.match(right) or _NOT_A_CELL.search(right):
+        return False
+    if _NUMBER_CELL.fullmatch(left):
+        return len(right) <= _MAX_WHITE_CELL + _MAX_BLACK_CELL
+    return (
+        len(left) <= _MAX_WHITE_CELL
+        and len(right) <= _MAX_BLACK_CELL
+        and _WHITE_CELL.match(left) is not None
+    )
+
+
+def _inside_a_score(lines: Sequence[LayoutLine], start: float, gutter: float, stop: float) -> bool:
+    """Is this gutter the gap between White's moves and Black's?
+
+    The books that print a game as a table (Euwe, Mieses, Kmoch) leave between
+    the two moves of a row as much white as between two columns.  Taken for a
+    gutter, it gave all of White's moves and then all of Black's.  What is
+    between the gutters on each side is asked row by row: a numbered move on
+    the left, a move with no number on the right, in most of the rows.
+    """
+    left = [ln for ln in lines if start <= ln.box.cx <= gutter]
+    rows: list[list[LayoutLine]] = []
+    beyond = [ln for ln in lines if gutter < ln.box.cx <= stop]
+    for line in sorted(beyond, key=lambda ln: ln.box.cy):
+        if rows and line.box.cy - rows[-1][0].box.cy < 0.5 * line.box.h:
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+    scored = 0
+    for row in rows:
+        black = " ".join(ln.text.strip() for ln in sorted(row, key=lambda ln: ln.box.x0))
+        beside = [ln for ln in left if abs(ln.box.cy - row[0].box.cy) < 0.5 * row[0].box.h]
+        white = " ".join(ln.text.strip() for ln in sorted(beside, key=lambda ln: ln.box.x0))
+        scored += not _NUMBER_CELL.fullmatch(white) and is_score_row(white, black)
+    return scored >= _MIN_SCORE_ROWS and 2 * scored >= len(rows)
+
+
 def detect_columns(lines: Sequence[LayoutLine], page_box: BBox,
                    config: LayoutConfig | None = None,
                    boards: Sequence[BBox] = ()) -> list[Column]:
@@ -595,6 +659,11 @@ def detect_columns(lines: Sequence[LayoutLine], page_box: BBox,
 
     # Gutters touching the page edge are margins, not column separators.
     interior = [(a, b) for a, b in gutters if a > 0 and b < bins]
+    middles = [left, *(left + (a + b) / 2.0 / scale for a, b in interior), right]
+    interior = [
+        gutter for k, gutter in enumerate(interior)
+        if not _inside_a_score(body, *middles[k:k + 3])
+    ]
     if not interior:
         return [Column(0, BBox.from_edges(left, page_box.y0, right, page_box.y1),
                        tuple(range(len(lines))))]

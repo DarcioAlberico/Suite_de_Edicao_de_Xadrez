@@ -48,7 +48,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from caissa.ingest.pdf.geometry import PageFrame, RectT
-from caissa.vision.detect.font_catalog import lookup_family
+from caissa.vision.detect.font_catalog import figurine_signs, lookup_family
 
 if TYPE_CHECKING:
     from caissa.ingest.pdf.document import PdfDocument
@@ -98,12 +98,6 @@ _FIGURINE_FONT: Final = re.compile(
 )
 _INFORMATOR_FONT: Final = re.compile(r"informator|informant", re.IGNORECASE)
 
-#: Figurine faces that draw the pieces on signs, and the piece of each sign as
-#: the page shows it: the layer of Caldeira, *Para ensinar e aprender xadrez*,
-#: reads ``1.£c6`` where the page prints ``1.♕c6``.
-_SIGN_FIGURINES: Final[tuple[tuple[re.Pattern[str], dict[int, str]], ...]] = (
-    (re.compile(r"spariesfig", re.IGNORECASE), str.maketrans("¢£¦¥¤§", "♔♕♖♗♘♙")),
-)
 #: Piece letters to the outline Unicode set.  One figurine per piece regardless
 #: of colour, as chess books print them.
 _OUTLINE: Final[Mapping[str, str]] = {
@@ -114,6 +108,7 @@ _OUTLINE: Final[Mapping[str, str]] = {
     "N": "♘",
     "P": "♙",
 }
+_PIECES: Final = frozenset(_OUTLINE.values())
 #: A capital is a piece when notation follows it: a square (``Na3``), a
 #: capture (``Rxe1``), a rank disambiguation (``R1e2``) or a file (``Nbd7``).
 _NOTATION_AFTER: Final = re.compile(r"^(?:[a-h](?:[1-8x]|[a-h]?[1-8])|x[a-h]|[1-8][a-h])")
@@ -343,10 +338,6 @@ class PageText:
 # --------------------------------------------------------------------------- #
 
 
-def _signs_of(font: str) -> dict[int, str] | None:
-    return next((signs for face, signs in _SIGN_FIGURINES if face.search(font)), None)
-
-
 class FigurineMapper:
     """Rewrites figurine-font characters to Unicode piece symbols.
 
@@ -362,7 +353,7 @@ class FigurineMapper:
     def is_figurine(self, font: str) -> bool:
         if not font:
             return False
-        if _FIGURINE_FONT.search(font) or _signs_of(font):
+        if _FIGURINE_FONT.search(font) or figurine_signs(font):
             return True
         low = font.lower()
         return any(e in low for e in self._extra)
@@ -374,10 +365,11 @@ class FigurineMapper:
     def map_text(self, text: str, font: str) -> str:
         """Piece capitals to figurines, by context; everything else unchanged."""
         self.seen_fonts.add(font)
-        signs = _signs_of(font)
+        signs = figurine_signs(font)
         if signs is not None:
-            self.count += sum(ord(ch) in signs for ch in text)
-            return text.translate(signs)
+            mapped = text.translate(signs)
+            self.count += sum(ch in _PIECES for ch in mapped)
+            return mapped
         stripped = text.strip()
         isolated = 0 < len(stripped) <= _MAX_ISOLATED_FIGURINE and all(
             c in _OUTLINE for c in stripped
