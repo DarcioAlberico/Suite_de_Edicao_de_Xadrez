@@ -48,6 +48,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from caissa.ingest.pdf.geometry import PageFrame, RectT
+from caissa.ocr.engines.pdf_text_layer import unnamed_pieces
 from caissa.vision.detect.font_catalog import figurine_signs, lookup_family
 
 if TYPE_CHECKING:
@@ -513,7 +514,12 @@ def _inherit_bold(spans: tuple[TextSpan, ...]) -> tuple[TextSpan, ...]:
     return tuple(out)
 
 
-def _text_flags() -> int:
+def _text_flags(*, name_by_code: bool = True) -> int:
+    """``name_by_code`` lets MuPDF put a glyph's number where its name is missing.
+
+    Off, the glyph is a visible ``\ufffd``: a lost piece must not turn ``♔g6``
+    into the pawn move ``g6``.
+    """
     import pymupdf
 
     # Expand ligatures ("fi" -> "f" "i"): the IR carries plain text and the
@@ -523,6 +529,8 @@ def _text_flags() -> int:
     flags = int(pymupdf.TEXTFLAGS_DICT)
     flags &= ~int(pymupdf.TEXT_PRESERVE_LIGATURES)
     flags &= ~int(pymupdf.TEXT_PRESERVE_IMAGES)
+    if not name_by_code:
+        flags &= ~int(pymupdf.TEXT_CID_FOR_UNKNOWN_UNICODE)
     return flags
 
 
@@ -664,7 +672,7 @@ def extract_page_text(
     """Read one page's text layer.  The caller holds the document lock."""
     mapper = mapper or FigurineMapper()
     try:
-        data = page.get_text("dict", flags=_text_flags())
+        data = page.get_text("dict", flags=_text_flags(name_by_code=not unnamed_pieces(page)))
     except Exception as exc:  # noqa: BLE001 - MuPDF raises several types on a corrupt stream
         LOGGER.warning("Camada de texto ilegível na página %d: %s", frame.index, exc)
         data = {"blocks": []}

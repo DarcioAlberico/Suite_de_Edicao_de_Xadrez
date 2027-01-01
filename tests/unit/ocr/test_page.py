@@ -19,6 +19,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from caissa.ocr.engines import pdf_text_layer
 from caissa.ocr.engines.base import EngineCapabilities, EngineLevel
 from caissa.ocr.engines.pdf_text_layer import PdfTextLayerEngine
 from caissa.ocr.page import (
@@ -511,14 +512,15 @@ def test_it_explains_itself(mixed_doc):
 
 
 #: (key, page, whether level 0 must lose the page).  The first three are pages
-#: whose notation is destroyed (F5_REPORT_C2 §2.6); the last two are the clean
-#: controls, which must be left alone.
+#: whose notation is destroyed (F5_REPORT_C2 §2.6); the Dvoretsky is the clean
+#: control, which must be left alone.  The Nunn was a second one until 2027-01-01:
+#: its layer keeps the prose and loses 39 kings (``1 \ufffdd6?`` for ``1 ♔d6?``).
 _ESCALATION_CASES = [
     ("gaprindashvili_ocr", 202, True),
     ("gaprindashvili_ocr", 245, True),
     ("aagaard", 222, True),
     ("dvoretsky", 408, False),
-    ("nunn_pawnless", 250, False),
+    ("nunn_pawnless", 250, True),
 ]
 
 
@@ -541,8 +543,10 @@ def test_damaged_notation_actually_sends_the_page_on(pymupdf, key, page_no,
     Gaprindashvili p245         0.509    0.55        0.74
     Aagaard p222                0.545    0.55        0.84
     Dvoretsky p408 (control)    0.978    0.98        0.97
-    Nunn p250 (control)         0.946    0.98        0.90
+    Nunn p250 (39 lost kings)   0.946    0.98        0.90
     ==========================  =======  ==========  =============
+
+    The Nunn row is from before the lost pieces were counted; it escalates now.
 
     Note the *plausibility* column: 0.84 on a page whose move text is
     destroyed.  That is the whole argument for the notation signal in one
@@ -578,7 +582,7 @@ def test_damaged_notation_actually_sends_the_page_on(pymupdf, key, page_no,
 
 
 @pytest.mark.golden
-def test_cutting_a_page_up_must_not_launder_its_verdict(pymupdf, corpus_doc):
+def test_cutting_a_page_up_must_not_launder_its_verdict(pymupdf, corpus_doc, monkeypatch):
     """**The defect the region loop introduced, and the rule that fixes it.**
 
     Gaprindashvili p202 is flagged at 0.55: 0.157 damaged moves over 83.  Cut
@@ -606,6 +610,9 @@ def test_cutting_a_page_up_must_not_launder_its_verdict(pymupdf, corpus_doc):
     """
     from caissa.ocr.page import PageRecognizer
 
+    # The page's twelve unnamed pieces now accuse each region by themselves;
+    # silenced here, the share of damaged moves is what the cut would launder.
+    monkeypatch.setattr(pdf_text_layer, "unnamed_pieces", lambda *_: 0)
     doc = corpus_doc("gaprindashvili_ocr")
     page = doc[202]
     engine = PdfTextLayerEngine()
