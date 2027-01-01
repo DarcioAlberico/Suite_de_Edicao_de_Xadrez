@@ -147,6 +147,24 @@ def test_the_indent_mark_goes_and_an_unnamed_piece_stays(pdf_file, layer, kept):
     assert span.text == kept
 
 
+@pytest.mark.parametrize(("lost", "read"), [(0, "4 \x0eg6"), (1, "4 \ufffdg6")])
+def test_a_lost_piece_is_marked_and_never_makes_a_pawn_move(pdf_file, monkeypatch, lost, read):
+    """Without OCR the reader sees ``4 \ufffdg6`` where the Nunn prints ``4 ♔g6``."""
+    import pymupdf
+
+    def get_text(_page, *_args, flags=0, **_kwargs):
+        named = flags & pymupdf.TEXT_CID_FOR_UNKNOWN_UNICODE
+        span = {"text": "4 \x0eg6" if named else "4 \ufffdg6", "font": "Fd1", "size": 9.0,
+                "bbox": (10, 10, 60, 20), "origin": (10, 20)}
+        return {"blocks": [{"type": 0, "lines": [{"bbox": span["bbox"], "spans": [span]}]}]}
+
+    monkeypatch.setattr(textlayer, "unnamed_pieces", lambda _page: lost)
+    path = pdf_file([PageSpec()])
+    with open_pdf(path) as doc:
+        monkeypatch.setattr(pymupdf.Page, "get_text", get_text)
+        assert _page_text(doc).text == read
+
+
 def test_figurine_font_recognition_excludes_chessboard():
     mapper = FigurineMapper(extra_fonts=("MinhaFonte",))
     assert mapper.is_figurine("SemFigBold")

@@ -75,9 +75,36 @@ __all__ = [
     "FontRisk",
     "FontRecord",
     "parse_tounicode",
+    "unnamed_pieces",
     "inspect_fonts",
     "iter_page_verdicts",
 ]
+
+
+#: A glyph the file gives no name to, standing where a piece stands.  Between
+#: two squares (``a2\ufffda4``, the Euwe) it is the dash, not a piece.
+_UNNAMED_PIECE = re.compile(
+    "(?<![A-Za-z0-9])\ufffd(?=[a-h1-8]?x?[a-h][1-8](?![A-Za-z0-9]))")
+#: One may be a stray sign; from two on, over 13 scanned books, all were pieces.
+_MIN_UNNAMED_PIECES = 2
+
+
+def unnamed_pieces(page: Any, clip: Any = None) -> int:
+    """How many pieces the text layer draws and cannot name.
+
+    An Acrobat scan keeps a figurine as a glyph with no Unicode, and MuPDF fills
+    the hole with the glyph's number.  In the Nunn ``4 ♔g6`` comes as a control
+    character and ``g6``, and with that character dropped it reads as a good pawn move.  Asked
+    without that stand-in, MuPDF says U+FFFD.
+    """
+    import pymupdf
+
+    flags = text_layer_flags("text") & ~int(pymupdf.TEXT_CID_FOR_UNKNOWN_UNICODE)
+    try:
+        text = page.get_text("text", clip=clip, flags=flags) or ""
+    except Exception:  # noqa: BLE001 - MuPDF raises several types on a corrupt stream
+        return 0
+    return len(_UNNAMED_PIECE.findall(text))
 
 
 # --------------------------------------------------------------------------- #
@@ -524,6 +551,7 @@ class PdfTextLayerEngine(OcrEngineBase):
         # square names it leaves behind are Latin either way, so this is the
         # one lexical signal that must not abstain above.
         mangled_moves, moves_judged = mangled_move_ratio(text, langs)
+        unnamed = unnamed_pieces(page, self._clip_rect(page, clip))
         notation_judged = moves_judged >= th.min_moves_for_notation_check
 
         signals: dict[str, float] = {
@@ -538,6 +566,7 @@ class PdfTextLayerEngine(OcrEngineBase):
             "ngram_plausibility": plausibility,
             "mangled_move_ratio": mangled_moves,
             "moves_judged": float(moves_judged),
+            "unnamed_pieces": float(unnamed),
             "modelled_script_share": latin_share,
             "lexical_terms_apply": float(lexical_terms_apply),
             "font_count": float(len(fonts)),
@@ -614,6 +643,15 @@ class PdfTextLayerEngine(OcrEngineBase):
                 f"padrão 'i'd6+ / l:th7. A camada foi aceita porque o texto "
                 f"corrido é aproveitável; a notação desta página precisa de "
                 f"revisão ou de OCR.",
+                th.damaged_notation_confidence, signals, tuple(fonts), False,
+                notation_damaged=True)
+
+        if unnamed >= _MIN_UNNAMED_PIECES:
+            return TextLayerVerdict(
+                True,
+                f"a prosa está legível, mas {unnamed} lances desta página têm a "
+                f"peça desenhada sem nome no arquivo: 'Rg6' chegaria como 'g6'. "
+                f"A notação desta página precisa de revisão ou de OCR.",
                 th.damaged_notation_confidence, signals, tuple(fonts), False,
                 notation_damaged=True)
 

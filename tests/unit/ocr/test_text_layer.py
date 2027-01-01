@@ -17,14 +17,17 @@ verdict" would not have caught any of the three real defects these numbers pin.
 
 from __future__ import annotations
 
+import pymupdf
 import pytest
 
+from caissa.ocr.engines import pdf_text_layer
 from caissa.ocr.engines.pdf_text_layer import (
     FontRisk,
     PdfTextLayerEngine,
     TextLayerThresholds,
     inspect_fonts,
     parse_tounicode,
+    unnamed_pieces,
 )
 from caissa.ocr.lexicon import mangled_move_ratio, modelled_script_share, script_profile
 
@@ -168,6 +171,42 @@ def test_a_page_of_games_in_the_skak_face_is_not_a_broken_layer():
     text = PdfTextLayerEngine()._prose_text(Page(), None)
     assert text == "4640 1 d4 d5 2 c4 dxc4 ♔xd6#"
     assert mangled_move_ratio(text) == (0.0, 5)
+
+
+class _UnnamedPage:
+    """A page as MuPDF reads an Acrobat scan: the glyph's number, or U+FFFD."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def get_text(self, *args, flags=0, **kwargs):
+        named = flags & pymupdf.TEXT_CID_FOR_UNKNOWN_UNICODE
+        return self.text.replace("\ufffd", "\x0e") if named else self.text
+
+
+@pytest.mark.parametrize(
+    ("text", "pieces"),
+    [
+        ("7 \ufffdc6! \ufffdb4+ 8 \ufffdxb5 (\ufffdbd7)", 4),  # Nunn, Minor Piece p. 25
+        ("18. a2\ufffda4 Ta8\ufffdb8", 0),  # Euwe 1-2, p. 79: the dash
+        ("\ufffdma\ufffdm \ufffdffir", 0),
+    ],
+)
+def test_a_piece_the_file_cannot_name_is_counted(text, pieces):
+    assert unnamed_pieces(_UnnamedPage(text)) == pieces
+
+
+@requires_font
+@pytest.mark.parametrize(("lost", "damaged"), [(1, False), (2, True)])
+def test_a_layer_that_loses_its_pieces_is_damaged(monkeypatch, lost, damaged):
+    """Nunn p. 25: ``4 \\x0eg6`` was judged the good pawn move ``g6``."""
+    monkeypatch.setattr(pdf_text_layer, "unnamed_pieces", lambda *_: lost)
+    doc = build_pdf()
+    verdict = PdfTextLayerEngine().assess(doc[0], lang="eng")
+    assert verdict.accepted
+    assert verdict.notation_damaged is damaged
+    assert verdict.signals["unnamed_pieces"] == lost
+    doc.close()
 
 
 def test_a_deleted_cmap_is_rejected():
