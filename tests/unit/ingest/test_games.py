@@ -48,7 +48,7 @@ def test_the_main_line_chains_from_the_position_and_the_prose_stays():
     assert why == "game"
     assert _sans(score) == ["g5", "g3", "gxf4", "gxf4", "Rg8", "f5"]
     first = score.children[0]
-    assert first.ply == 1
+    assert (first.move_number, first.is_black_move) == (19, True), "as the page numbers it"
     assert first.position_before == FEN
     assert chess.Board(first.position_after).piece_at(chess.G5) is not None
     assert first.provenance.engine == "tesseract", "the paragraph's provenance, per move"
@@ -63,8 +63,8 @@ def test_a_repaired_into_another_move_ends_the_chain_instead_of_inventing():
     assert why == "game"
     assert _sans(score) == ["g5", "g3"], "Nb4 is not legal; the repairer's Nb8 is not on the page"
     last = score.children[0].children[0]
-    assert "não reproduzidos" in last.comment_after
-    assert "Nb4" in last.comment_after
+    assert last.comment_after == "Nb4 21 gxf4", "the page's text, and nothing of ours"
+    assert "não reproduzidos: Nb4" in last.provenance.note
 
 
 def test_a_line_that_does_not_start_from_the_position_is_kept():
@@ -87,6 +87,59 @@ def test_a_line_with_moves_the_reader_cannot_name_is_kept_whole():
     assert why == "no_chain"
     score, _ = game_from_paragraph(_movetext("25...gxf5 26.♕h3 ♔h8 27.exf5 ♗e2"), fen)
     assert _sans(score) == ["gxf5", "Qh3", "Kh8", "exf5", "Be2"]
+
+
+def _told(score: GameScore) -> list[tuple[int, bool, str, str]]:
+    out, node = [], score.children[0]
+    while node is not None:
+        out.append((node.move_number, node.is_black_move, node.san, node.comment_after))
+        node = node.children[0] if node.children else None
+    return out
+
+
+def test_a_variation_stays_after_the_move_it_is_printed_after():
+    """Caldeira p. 121: it came after the last move, with the end of the line again."""
+    fen = "1k6/8/1P6/1K6/8/8/2r5/7R b - - 0 1"
+    text = "1...Kc8 [1...Rc1 falha: 2.Rh8+ Rc8 3.Rxc8+ Kxc8 4.Ka7 ganha.] 2.Rh8+ Kd7 3.Rb8"
+    score, _ = game_from_paragraph(_movetext(text), fen)
+    assert _told(score) == [
+        (1, True, "Kc8", "[1...Rc1 falha: 2.Rh8+ Rc8 3.Rxc8+ Kxc8 4.Ka7 ganha.]"),
+        (2, False, "Rh8+", ""), (2, True, "Kd7", ""), (3, False, "Rb8", ""),
+    ]
+
+
+def test_moves_numbered_otherwise_are_not_part_of_the_game():
+    """Caldeira p. 163: after a variation, ``10...♖b8`` came out as ``16...♖b8``."""
+    score, _ = game_from_paragraph(
+        _movetext("19... g5 20 g3 gxf4 21 gxf4 com ataque.] 17... Rg8 18 f5"), FEN)
+    assert [san for _, _, san, _ in _told(score)] == ["g5", "g3", "gxf4", "gxf4"]
+    assert _told(score)[-1][3] == "com ataque.] 17... Rg8 18 f5"
+
+
+def test_a_figurine_told_apart_by_its_rank_is_one_token():
+    from caissa.ingest.pdf.games import _tokens
+
+    assert len(_tokens("24.♘b2 ♘7e5")) == len(_tokens("24.Nb2 N7e5")) == 3
+
+
+def test_the_game_is_numbered_as_printed_and_carries_no_empty_header():
+    """Caldeira p. 117: ``16...♔e8`` came out as White's first move."""
+    from caissa.core.chess.notation_tables import FigurineSet, MoveRenderStyle, PieceType
+    from caissa.core.model import PieceGlyph
+
+    def king(move: str):
+        return (PieceGlyph(piece=PieceType.KING, figurine_set=FigurineSet.WHITE),
+                Text(content=move))
+
+    paragraph = replace(_movetext(""), content=(
+        Text(content="16..."), *king("e8 17."), *king("e6 "), *king("d8 [17..."), *king("f8]")))
+    score, why = game_from_paragraph(paragraph, "5k2/3N3B/5K2/8/8/8/8/8 b - - 0 1")
+    assert why == "game"
+    assert _told(score) == [
+        (16, True, "Ke8", ""), (17, False, "Ke6", ""), (17, True, "Kd8", "[17...♔f8]")]
+    assert score.initial_fen.endswith(" b - - 0 16")
+    assert not score.render.show_headers
+    assert score.render.render is MoveRenderStyle.FIGURINE
 
 
 def test_attach_games_joins_a_column_and_carries_the_position_on():
