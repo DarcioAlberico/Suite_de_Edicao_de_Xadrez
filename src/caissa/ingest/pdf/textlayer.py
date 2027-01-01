@@ -108,7 +108,13 @@ _OUTLINE: Final[Mapping[str, str]] = {
     "N": "♘",
     "P": "♙",
 }
-_PIECES: Final = frozenset(_OUTLINE.values())
+_PIECES: Final = frozenset("♔♕♖♗♘♙♚♛♜♝♞♟")
+#: What may stand beside the capitals of a figurine run: ``=Q``, ``R+♙``.
+_BESIDE_PIECES: Final = re.compile(r"[\s=+♔-♟]")
+#: InDesign's "indent to here" opens a sentence: no ink, and not allowed in XML.
+#: Before a square a control character is a piece the scan's layer could not
+#: name (Nunn: ``4 \\x0eg6`` is a king move), and dropping it makes a pawn move.
+_INDENT_MARK: Final = re.compile(r"\x07(?=[A-ZÀ-Ý]|\d+\.)")
 #: A capital is a piece when notation follows it: a square (``Na3``), a
 #: capture (``Rxe1``), a rank disambiguation (``R1e2``) or a file (``Nbd7``).
 _NOTATION_AFTER: Final = re.compile(r"^(?:[a-h](?:[1-8x]|[a-h]?[1-8])|x[a-h]|[1-8][a-h])")
@@ -365,12 +371,9 @@ class FigurineMapper:
     def map_text(self, text: str, font: str) -> str:
         """Piece capitals to figurines, by context; everything else unchanged."""
         self.seen_fonts.add(font)
-        signs = figurine_signs(font)
-        if signs is not None:
-            mapped = text.translate(signs)
-            self.count += sum(ch in _PIECES for ch in mapped)
-            return mapped
-        stripped = text.strip()
+        text = text.translate(figurine_signs(font) or {})
+        self.count += sum(ch in _PIECES for ch in text)
+        stripped = _BESIDE_PIECES.sub("", text)
         isolated = 0 < len(stripped) <= _MAX_ISOLATED_FIGURINE and all(
             c in _OUTLINE for c in stripped
         )
@@ -419,7 +422,7 @@ def _span_from_dict(
     mapper: FigurineMapper,
     bold_fonts: frozenset[str],
 ) -> TextSpan | None:
-    text = str(span.get("text", "") or "")
+    text = _INDENT_MARK.sub("", str(span.get("text", "") or ""))
     if not text:
         return None
     # MuPDF reports the space glyph of an embedded TrueType face as U+00A0
@@ -438,9 +441,8 @@ def _span_from_dict(
 
     figurine = False
     if diagram_font is None and mapper.is_figurine(font):
-        mapped = mapper.map_text(text, font)
-        figurine = mapped != text
-        text = mapped
+        text = mapper.map_text(text, font)
+        figurine = not _PIECES.isdisjoint(text)
     if diagram_font is None and mapper.is_informator(font):
         mapped = mapper.map_informator(text, font)
         figurine = figurine or mapped != text

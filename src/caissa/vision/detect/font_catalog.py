@@ -373,13 +373,44 @@ _FIGURINE_SAN = LayoutSpec(
 #: the page shows it.  The layer of Caldeira, *Para ensinar e aprender xadrez*,
 #: reads ``1.£c6`` where the page prints ``1.♕c6``; the ``skak`` package of
 #: LaTeX keeps the capture on ``X`` and the mate on ``m``, and the Polgar reads
-#: ``1.RXc6m``.
+#: ``1.RXc6m``.  Every sign below was compared with the printed page.
 _FIGURINE_SIGNS: Final[tuple[tuple[re.Pattern[str], dict[int, str]], ...]] = (
     (re.compile(r"spariesfig", re.IGNORECASE), str.maketrans("¢£¦¥¤§", "♔♕♖♗♘♙")),
     (
         re.compile(r"skaknew-?figurine", re.IGNORECASE),
-        str.maketrans("KQRBNPXm", "♔♕♖♗♘♙x#"),
+        str.maketrans(
+            {
+                **dict(zip("KQRBNPXm", "♔♕♖♗♘♙x#", strict=True)),
+                **dict(zip("cekCAVn", "±∓∞↑→⇆©", strict=True)),
+                "h": "+−",
+                "i": "−+",
+            }
+        ),
     ),
+    (
+        # T1 holds the English and the German initials at once; its signs sit
+        # where the Windows code page has them, and a symbol encoding hands the
+        # same slots back in the private area.
+        re.compile(r"figurinesymbol-?t1", re.IGNORECASE),
+        str.maketrans(
+            dict(zip("KQRBNDTLS", "♔♕♖♗♘♕♖♗♘", strict=True))
+            | dict(zip("²³µ÷‚ƒ„", "⩲⩱∓∞→↑⇆", strict=True))
+            | dict(
+                zip(
+                    "\uf0a9\uf0b1\uf0b2\uf0b3\uf0b5\uf0f7\uf082\uf083\uf084",
+                    "©±⩲⩱∓∞→↑⇆",
+                    strict=True,
+                )
+            )
+        ),
+    ),
+    # T2 holds the French ones: here ``R`` is the king (*roi*).
+    (re.compile(r"figurinesymbol-?t2", re.IGNORECASE), str.maketrans("RDTFC", "♔♕♖♗♘")),
+    # Dvoretsky prints the key to these signs on p. 788.
+    (re.compile(r"semfig", re.IGNORECASE), str.maketrans("™²³µ…„§", "□⩲⩱∓∆⇆♙")),
+    # The band of pieces over each chapter of the Caldeira, and its list of men.
+    (re.compile(r"diagramttblind", re.IGNORECASE), str.maketrans("MWTVSZqrlnp", "♚♛♜♝♞♟♛♜♝♞♟")),
+    (re.compile(r"wingdings-?2", re.IGNORECASE), {0xF02A: "☐", 0xF08F: "◴"}),
 )
 
 

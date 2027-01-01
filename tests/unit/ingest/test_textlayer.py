@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from caissa.ingest.pdf import textlayer
 from caissa.ingest.pdf.document import open_pdf
 from caissa.ingest.pdf.geometry import PageFrame
 from caissa.ingest.pdf.textlayer import (
@@ -91,6 +92,59 @@ def test_the_capture_and_the_mate_of_the_skak_face_are_translated():
     assert mapper.map_text("m", "SkakNew-Figurine-Bold") == "#"
     assert mapper.count == 1, "only a piece is a figurine"
     assert not mapper.is_figurine("SkakNew-Diagram")
+
+
+@pytest.mark.parametrize(
+    ("font", "layer", "printed"),
+    [
+        # Chess Evolution 2014, pp. 7, 25, 55, 91, 205, 226 and 373.
+        ("SkakNew-Figurine", "hicekCAVn", "+−−+±∓∞↑→⇆©"),
+        # Chess Evolution 2013: the German letters of p. 3 and the signs, with
+        # and without the private area, of pp. 65, 104, 157 and 172.
+        ("FigurineSymbol-T1-Regula", "KQRBNDTLS", "♔♕♖♗♘♕♖♗♘"),
+        ("FigurineSymbol-T1-Regula", "±²³µ÷©", "±⩲⩱∓∞©"),
+        ("FigurineSymbol-T1-Regula", "\uf0b1\uf0b2\uf0b3\uf0b5\uf0f7\uf0a9", "±⩲⩱∓∞©"),
+        ("FigurineSymbol-T1-Regula", "\uf082\uf083\uf084", "→↑⇆"),
+        # The French pages (199-221): R is the king, T the rook.
+        ("FigurineSymbol-T2-Regula", "RDTFC", "♔♕♖♗♘"),
+        # Dvoretsky's key, p. 788, and "♖+♙ vs ♖" on p. 14.
+        ("SemFigNormal", "™²±³µ∞…„", "□⩲±⩱∓∞∆⇆"),
+        ("SemFigNormal", "R+§", "♖+♙"),
+        ("SemFigBold", "=Q", "=♕"),
+        # Caldeira: the band over a chapter, the list of p. 21, the boxes of
+        # p. 31 and the clock of p. 190.
+        ("DiagramTTBlindwhite", "MWTVSZ", "♚♛♜♝♞♟"),
+        ("DiagramTTBlindwhite", "qrlnp", "♛♜♝♞♟"),
+        ("Wingdings2", "\uf02a\uf08f", "☐◴"),
+    ],
+)
+def test_each_sign_comes_out_as_the_page_prints_it(font, layer, printed):
+    mapper = FigurineMapper()
+    assert mapper.is_figurine(font)
+    assert mapper.map_text(layer, font) == printed
+
+
+@pytest.mark.parametrize(
+    ("layer", "kept"),
+    [
+        ("2. \x07Não puder", "2. Não puder"),  # Caldeira p. 29
+        ("4. \x07O rei tiver", "4. O rei tiver"),
+        ("188 \x071.b8+", "188 1.b8+"),
+        ("4 \x07g6 c5", "4 \x07g6 c5"),  # Nunn: the mark is the king
+        ("3 \x07xb2", "3 \x07xb2"),
+        ("4 \x0eg6", "4 \x0eg6"),
+    ],
+)
+def test_the_indent_mark_goes_and_an_unnamed_piece_stays(pdf_file, layer, kept):
+    path = pdf_file([PageSpec()])
+    with open_pdf(path) as doc:
+        frame = _page_text(doc).frame
+    span = textlayer._span_from_dict(
+        {"text": layer, "font": "MinionPro", "bbox": (0, 0, 9, 9)},
+        frame, FigurineMapper(), frozenset(),
+    )
+    assert span is not None
+    assert span.text == kept
 
 
 def test_figurine_font_recognition_excludes_chessboard():

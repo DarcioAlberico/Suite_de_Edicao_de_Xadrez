@@ -55,6 +55,7 @@ decisions and live in :func:`finish_document`.
 from __future__ import annotations
 
 import re
+import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
@@ -93,6 +94,10 @@ SENTENCE_END: Final = ".!?…:;”’\"')]}»"
 #: Bare-digit list openers and move numbers must not count as sentence ends.
 _MAX_HEADING_LEVELS: Final = 6
 _MIN_HEADING_CHARS: Final = 4
+#: A band of pieces is ornament from this many men on, set this much larger
+#: than the page's text.
+_MIN_BAND_PIECES: Final = 4
+_BAND_SIZE_RATIO: Final = 2.0
 _MIN_HEADING_LETTERS: Final = 3
 _ROUND_SIZE: Final = 1
 _MOVE_TAIL: Final = re.compile(r"(?:^|\s)[KQRBN♔-♟]$")
@@ -743,6 +748,25 @@ def diagram_extents(
     return extents
 
 
+def _without_piece_bands(lines: list[TextLine]) -> list[TextLine]:
+    """The lines without the band of pieces some books print over a chapter.
+
+    Caldeira sets ``♚♛♜♝♞♟`` in pale 60-point type above every chapter title.
+    It is as decorative as a running head, and kept it became the title.
+    """
+    bands = {
+        id(line)
+        for line in lines
+        if len(men := "".join(line.text.split())) >= _MIN_BAND_PIECES
+        and all("♔" <= ch <= "♟" for ch in men)
+    }
+    sizes = [line.size for line in lines if id(line) not in bands for _ in line.text]
+    if not bands or not sizes:
+        return lines
+    floor = _BAND_SIZE_RATIO * statistics.median(sizes)
+    return [line for line in lines if id(line) not in bands or line.size < floor]
+
+
 def layout_page(
     page: PageText,
     *,
@@ -773,6 +797,7 @@ def layout_page(
         and line.box not in taken
         and not _is_axis_label_near(line, diagrams, config)
     ]
+    prose_lines = _without_piece_bands(prose_lines)
 
     figures: list[ImagePlacement] = []
     full_page: list[ImagePlacement] = []
