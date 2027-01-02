@@ -450,6 +450,30 @@ def _headed(page_index: int, *heads: tuple[str, float]) -> LayoutInput:
     return LayoutInput(page_box=PAGE, lines=tuple(lines), page_index=page_index)
 
 
+def _numbered(*, pages: int, read: int) -> RunningFurnitureDetector:
+    """A book with the folio on its head line, read on the first ``read`` pages."""
+    detector = RunningFurnitureDetector()
+    for n in range(pages):
+        text = str(n + 9) if n < read else "l$"
+        detector.observe([line(text, 540.0 if n % 2 else 50.0, 20.0)], PAGE, n)
+    return detector
+
+
+@pytest.mark.parametrize(("read", "misread", "is_head"), [
+    (8, line("KNIGHT l5", 505.0, 20.0), True),
+    (8, line("q) ♘+♙ v ♗", 50.0, 22.0), True),
+    (4, line("KNIGHT l5", 505.0, 20.0), False),  # the number is read on too few pages
+    (8, line("KNIGHT l5", 505.0, 40.0), False),  # lower than the head
+    (8, line("3 bishops win", 200.0, 20.0), False),  # not where the number goes
+    (8, line("A line of text", 50.0, 20.0, width=450.0), False),
+    (8, LayoutLine(BBox.from_edges(50.0, 6.0, 250.0, 46.0), "A Title", 30.0), False),
+])
+def test_a_head_whose_number_was_misread_is_told_by_its_place(read, misread, is_head):
+    """``KNIGHT l5`` and ``♘+♙ v ♗ 1Ol`` stood in the text of the Nunn."""
+    detector = _numbered(pages=10, read=read)
+    assert detector.carries_folio(misread, PAGE, 9) is is_head
+
+
 def test_a_head_that_never_repeats_is_told_by_its_page_number():
     """Each page of the Nunn has the head read in another way."""
     words = ("PAHrvIESS", "PAWNIESS", "PAWNlESS", "PAWLESS", "PAHwIESS", "PAWNIEg")

@@ -47,6 +47,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import groupby, pairwise
+from statistics import median
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from ..types import BBox, OcrResult, RegionKind
@@ -75,6 +76,11 @@ __all__ = [
 
 _WS = re.compile(r"\s+")
 _DIGITS = re.compile(r"\d+")
+#: A line of the running head is at most this many times as tall as its folio's;
+#: a taller one is the title of a chapter.
+_HEAD_LINE_RATIO = 1.5
+#: And at most this share of the page's width; a wider one is a line of text.
+_HEAD_LINE_WIDTH = 0.6
 #: A number at either end of a line: where a running head prints its folio.
 _EDGE_NUMBER = re.compile(r"^\d{1,4}(?=\s|$)|(?<!\S)\d{1,4}$")
 #: ``121``, ``Diagrama 28``, ``№756.`` (the Karpov's layer has ``N!!756.``)
@@ -250,6 +256,9 @@ class LayoutConfig:
     #: Sampled on the collection: 0,67 to 1,00 at real folios, 0,22 at the move
     #: numbers a Chernev page prints in its bottom band.
     folio_step_frac: float = 0.45
+    #: Share of the pages whose folio must be read before the height it is
+    #: printed at tells the running head by itself, however the line was read.
+    head_line_frac: float = 0.5
     #: A gutter must be at least this fraction of the page width.
     min_gutter_frac: float = 0.022
     #: Share of lines allowed to cross a candidate gutter (spanning headings).
@@ -321,6 +330,33 @@ def lines_from_pdf_page(page: Any, *, scale: float = 1.0) -> tuple[LayoutLine, .
 # --------------------------------------------------------------------------- #
 
 
+@dataclass(frozen=True, slots=True)
+class _HeadLine:
+    """Where a book prints its folio, measured from the corner of the page."""
+
+    centre: float
+    height: float
+    #: The left edge of the lines it opens, the right edge of those it closes.
+    left: float | None
+    right: float | None
+
+    @classmethod
+    def of(cls, places: Sequence[tuple[BBox, bool]]) -> _HeadLine:
+        lefts = [box.x0 for box, opens in places if opens]
+        rights = [box.x1 for box, opens in places if not opens]
+        return cls(median(box.cy for box, _ in places), median(box.h for box, _ in places),
+                   median(lefts) if lefts else None, median(rights) if rights else None)
+
+    def holds(self, box: BBox, page_box: BBox) -> bool:
+        """Does ``box`` stand there?  A taller line is a title, a wider one is text."""
+        x0, x1 = box.x0 - page_box.x0, box.x1 - page_box.x0
+        return (abs(box.cy - page_box.y0 - self.centre) <= self.height / 2
+                and box.h <= self.height * _HEAD_LINE_RATIO
+                and box.w <= page_box.w * _HEAD_LINE_WIDTH
+                and any(at is not None and abs(x - at) <= self.height
+                        for x, at in ((x0, self.left), (x1, self.right))))
+
+
 class RunningFurnitureDetector:
     """Finds headers, footers and page numbers across a document.
 
@@ -351,6 +387,10 @@ class RunningFurnitureDetector:
         #: How far the printed number is from the page's index, by margin.
         self._offsets: Counter[tuple[bool, int]] = Counter()
         self._folio_offsets: dict[bool, int] = {}
+        #: The box, from the page's corner, of the line each number was on and
+        #: whether it opens that line; and where the book prints its folio.
+        self._offset_lines: dict[tuple[bool, int], list[tuple[BBox, bool]]] = {}
+        self._head_lines: dict[bool, _HeadLine] = {}
 
     @property
     def pages_observed(self) -> int:
@@ -366,7 +406,7 @@ class RunningFurnitureDetector:
         self._finalized = False
         top, bottom = self._margins(page_box)
         seen: set[str] = set()
-        offsets: set[tuple[bool, int]] = set()
+        offsets: dict[tuple[bool, int], tuple[BBox, bool]] = {}
         for line in lines:
             if not self._in_margin(line, top, bottom):
                 continue
@@ -374,8 +414,13 @@ class RunningFurnitureDetector:
             if not text:
                 continue
             if page_index is not None:
-                offsets.update((line.box.y1 <= top, number - page_index)
-                               for number in _edge_numbers(text))
+                box = BBox(line.box.x0 - page_box.x0, line.box.y0 - page_box.y0,
+                           line.box.w, line.box.h)
+                # A number alone is at whichever side of the page it is on.
+                opens = not text.isdigit() or line.box.cx < page_box.cx
+                offsets.update({(line.box.y1 <= top, number - page_index):
+                                (box, opens and text.startswith(str(number)))
+                                for number in _edge_numbers(text)})
             if is_page_number(text):
                 slot = self._slot(line, page_box)
                 self._folio_slots[slot] += 1
@@ -388,7 +433,9 @@ class RunningFurnitureDetector:
             if key not in seen:
                 seen.add(key)
                 self._counts[key] += 1
-        self._offsets.update(offsets)
+        self._offsets.update(offsets.keys())
+        for key, place in offsets.items():
+            self._offset_lines.setdefault(key, []).append(place)
 
     def finalize(self) -> frozenset[str]:
         threshold = max(self.config.min_repeats,
@@ -403,11 +450,19 @@ class RunningFurnitureDetector:
         for (in_header, offset), n in self._offsets.most_common():
             if n >= threshold:
                 self._folio_offsets.setdefault(in_header, offset)
+        self._head_lines = {}
+        for key in self._folio_offsets.items():
+            places = self._offset_lines[key]
+            if len(places) >= self._pages * self.config.head_line_frac:
+                self._head_lines[key[0]] = _HeadLine.of(places)
         self._finalized = True
         return self._repeated
 
     def carries_folio(self, line: LayoutLine, page_box: BBox, page_index: int) -> bool:
         """Is this the margin line with the page's own printed number?
+
+        Or the one printed where the book has it on most pages: the number may
+        be what the OCR got wrong (``KNIGHT l5``, ``♘+♙ v ♗ 1Ol``, in the Nunn).
 
         The number moves on with the pages, so it tells a running head that
         never repeats: one that names the chapter, or whose words an OCR read
@@ -418,7 +473,11 @@ class RunningFurnitureDetector:
         top, bottom = self._margins(page_box)
         if not self._in_margin(line, top, bottom):
             return False
-        offset = self._folio_offsets.get(line.box.y1 <= top)
+        in_header = line.box.y1 <= top
+        head = self._head_lines.get(in_header)
+        if head is not None and head.holds(line.box, page_box):
+            return True
+        offset = self._folio_offsets.get(in_header)
         return offset is not None and page_index + offset in _edge_numbers(line.text.strip())
 
     def _counts_pages(self, slot: int) -> bool:
