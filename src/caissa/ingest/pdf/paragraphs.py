@@ -101,6 +101,9 @@ _BAND_SIZE_RATIO: Final = 2.0
 _MIN_HEADING_LETTERS: Final = 3
 _ROUND_SIZE: Final = 1
 _MOVE_TAIL: Final = re.compile(r"(?:^|\s)[KQRBN♔-♟]$")
+#: A line cut in the middle of the moves, and the move number that may follow it.
+_LINE_TAIL: Final = re.compile(r"(?:[a-h][1-8][+#!?]*|[♔-♟])$")
+_LINE_HEAD: Final = re.compile(r"(?!1\D)\d{1,3}\s?(?:\.|[♔-♟a-h])")
 _MOVE_HEAD: Final = re.compile(r"^(?:[a-h][1-8x]|x[a-h])")
 #: A move with its number: ``12.Nf3``, ``12...Nf3``, ``12…♘f3``, ``21 ♖f1-d1``
 #: (a tabular move line, number and move in separate cells), ``21 f1-d1``,
@@ -1122,7 +1125,7 @@ def _continues(prev: BlockDraft, row: Row, body_size: float, config: ParagraphCo
     if prev_text[-1] in SENTENCE_END:
         return False
     first = next_text[0]
-    return first.islower() or first.isdigit() or first in ",;)" or "♔" <= first <= "♟"
+    return first.islower() or first.isdigit() or first in ",;)(" or "♔" <= first <= "♟"
 
 
 def _runs_on(prev: Row, row: Row, page: PageRows, config: ParagraphConfig) -> bool:
@@ -1162,6 +1165,8 @@ class ParagraphBuilder:
         self._prev_blocks: frozenset[int] | None = None
         self._prev_bottom: float | None = None
         self._prev_ends_image = False
+        self._prev_short = False
+        self._interrupted = False
 
     @property
     def open_block(self) -> BlockDraft | None:
@@ -1175,6 +1180,8 @@ class ParagraphBuilder:
         self._prev_blocks = None
         self._prev_bottom = None
         self._prev_ends_image = False
+        self._prev_short = False
+        self._interrupted = False
         if block is None:
             return None
         block.spans = _merge_runs(block.spans)
@@ -1183,6 +1190,41 @@ class ParagraphBuilder:
     def break_flow(self) -> BlockDraft | None:
         """A figure or diagram interrupts the text: close what is open."""
         return self.flush()
+
+    def interrupt(self) -> bool:
+        """A board stands after the last row: may the sentence go on below it?
+
+        ``True`` leaves the paragraph open, and the next row tells; on ``False``
+        the caller breaks the flow.  A board floats to where the page has room for
+        it, in the middle of a sentence as often as not (Nunn).
+        """
+        block = self._open
+        if block is None or block.kind not in _TEXT_KINDS | {RegionKind.MOVETEXT}:
+            return False
+        tail = block.text.rstrip()
+        self._interrupted = bool(tail) and tail[-1] not in SENTENCE_END and not self._prev_short
+        return self._interrupted
+
+    def _resumes(self, row: Row, page: PageRows) -> bool:
+        """Is ``row`` the rest of the sentence that a board interrupted?"""
+        block = self._open
+        left = page.column_lefts.get(row.column, row.box[0])
+        if (block is None or row.kind not in _TEXT_KINDS | {RegionKind.MOVETEXT}
+                or (block.last_page != row.page_index and not self.config.join_pages)
+                or row.box[0] > left + self.config.indent_pt
+                or not _continues(block, row, page.body_size, self.config)):
+            return False
+        head = row.text.lstrip()
+        return not head[0].isdigit() or bool(
+            _LINE_HEAD.match(head) and _LINE_TAIL.search(block.text.rstrip()))
+
+    def _cut_short(self, row: Row, page: PageRows) -> bool:
+        """Did the board end the paragraph after all?  If not, ``row`` joins it."""
+        if not self._resumes(row, page):
+            return True
+        if self._open is not None and row.kind is not self._open.kind:
+            self._open.kind = RegionKind.PARAGRAPH
+        return False
 
     def _should_start(self, row: Row, page: PageRows) -> bool:
         block = self._open
@@ -1247,7 +1289,7 @@ class ParagraphBuilder:
                 continue
             if not row.text.strip() and not row.inline_images:
                 continue
-            if self._should_start(row, page):
+            if self._cut_short(row, page) if self._interrupted else self._should_start(row, page):
                 done = self.flush()
                 if done is not None:
                     closed.append(done)
@@ -1281,6 +1323,8 @@ class ParagraphBuilder:
             self._prev_blocks = row.blocks
             self._prev_bottom = row.box[3]
             self._prev_ends_image = row.ends_with_image
+            self._prev_short = _row_is_short(row, page, self.config)
+            self._interrupted = False
         return closed
 
 

@@ -272,6 +272,23 @@ def test_a_diagram_that_opens_the_right_column_follows_the_left_one(pdf_file, he
     assert flow == [*left, "diagrama", "Direita 0", "Direita 1"]
 
 
+@pytest.mark.parametrize("pages", [1, 2])
+def test_a_board_in_the_middle_of_a_sentence_waits_for_its_end(pdf_file, pages):
+    text = lines_of(LOREM, x=72, y=80, width_chars=60)
+    cut = len(text) - 2
+    specs = [PageSpec() for _ in range(pages)]
+    specs[0].items += text[:cut]
+    specs[-1].items += lines_of(" ".join(i.text for i in text[cut:]), x=72,
+                                y=500 if pages == 1 else 80, width_chars=60)
+    boards = [[DiagramHit(box=(100.0, 300.0, 250.0, 450.0))], []]
+    result = import_pdf(pdf_file(specs), PdfImportOptions(
+        diagram_finder=lambda _page, frame, _text: boards[frame.index]))
+    flow = ["board" if isinstance(b, Diagram) else plain_text(b.content)
+            for b in result.document.body if isinstance(b, (Diagram, Paragraph))]
+    assert [f == "board" for f in flow] == [False, True]
+    assert "".join(flow[0].split()) == "".join(LOREM.split())
+
+
 def test_boards_numbered_across_come_before_their_own_text(pdf_file):
     """Gambit p. 37: 121, 122 over 123, 124, each with its text under it."""
     places = [(x, y) for y in (90.0, 420.0) for x in (COLUMN_LEFT, COLUMN_RIGHT)]

@@ -89,7 +89,8 @@ def test_the_better_reading_of_the_page_settles_the_doubts(read, layer, expected
     ("with his book but", "with his rook but"),
     # Neither is one, or the two do not look alike.
     ("the Zqvrt line", "the Zqvkt line"),
-    ("the xqzw line", "the bishop line"),
+    ("the xqzw lime", "the bishop line"),
+    ("♔ v X", "♔ v ll"),
     # A word of the layer's too many, or one missing.
     ("he exacxly knew", "he rived exactly knew"),
     ("the queeningofthepawn now", "the of the pawn now"),
@@ -109,6 +110,43 @@ def test_a_word_broken_at_the_end_of_the_line_is_judged_whole():
     page = with_layer_words(_page("this pr", "sition is lost"),
                             _layer("this po-", "sition is lost"), ENG)
     assert [line.text for line in page.lines] == ["this po-", "sition is lost"]
+
+
+@pytest.mark.parametrize(("read", "layer", "expected"), [
+    ("when fle two", "when the two", "when the two"),
+    ("wins the nmk) 7", "wins the rook) 7", "wins the rook) 7"),
+    (")r final", "Our final", "Our final"),
+])
+def test_between_equals_the_word_need_not_look_alike(read, layer, expected):
+    assert _mended(f"{read} pesition", f"{layer} position") == f"{expected} position"
+
+
+@pytest.mark.parametrize(("above", "layer_above", "read", "layer", "expected"), [
+    ("this is a re-", "this is a re-", "cipr∞a1 zugzwang", "ciprocal zugzwang",
+     "ciprocal zugzwang"),
+    ("it is possi-", "it is possi-", "b1e) ♘c5+", "ble) �c5+", "ble) ♘c5+"),
+    # The layer's halves make no word, or there is nothing broken above.
+    ("this is a zq-", "this is a zq-", "cipr∞al zugzwang", "ciprocal zugzwang",
+     "cipr∞al zugzwang"),
+    ("it is so", "it is so", "a1) ♘c5+", "al) �c5+", "a1) ♘c5+"),
+])
+def test_the_rest_of_a_broken_word_is_judged_with_its_head(
+        above, layer_above, read, layer, expected):
+    page = with_layer_words(_page(above, read), _layer(layer_above, layer), ENG)
+    assert page.lines[1].text == expected
+
+
+def test_a_hyphen_read_as_a_full_stop_comes_back():
+    page = with_layer_words(_page("first moves of Do.", "brescu's line"),
+                            _layer("first moves of Do-", "brescu's line"), ENG)
+    assert page.lines[0].text == "first moves of Do-"
+
+
+def test_rn_that_both_readings_took_for_m():
+    line = "the altemative: Tum to the comer, or come home"
+    assert _mended(line, line) == "the alternative: Turn to the corner, or come home"
+    spanish = with_layer_words(_page("hay que comer"), _layer("hay que comer"), ("spa",))
+    assert spanish.lines[0].text == "hay que comer"
 
 
 def test_a_word_the_reader_already_joined_is_not_broken_again():

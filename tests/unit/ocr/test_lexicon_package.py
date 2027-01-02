@@ -103,6 +103,17 @@ def test_names_are_looked_up_but_never_modelled():
     assert "vj" not in lx._BIGRAMS or lx._BIGRAMS.get("vj", 0) == 0
 
 
+@pytest.mark.parametrize("word", [
+    "manoeuvre", "manoeuvring", "analysed", "favourable", "realises", "organisation", "colours"])
+def test_british_spelling_is_english(word):
+    assert lx.is_word(word, ("eng",)) and lx.is_word(word)
+
+
+@pytest.mark.parametrize("word", ["manbeuvre", "tbour", "pesition", "fliis", "recipr"])
+def test_the_british_rule_makes_no_word_of_garbage(word):
+    assert not lx.is_word(word, ("eng",))
+
+
 def test_the_russian_hunspell_dictionary_answers_prose_and_refuses_garbage():
     """OCR_UI_ROADMAP passo 6: ``rus.dic.gz`` (BSD-3-Clause, A. I. Lebedev; the notice
     ships as ``LICENSE_ru_RU.txt``) replaces the 13–26 % dictionary hit rate the
