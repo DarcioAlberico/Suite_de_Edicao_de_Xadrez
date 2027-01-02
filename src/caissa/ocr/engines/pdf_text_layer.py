@@ -93,9 +93,28 @@ _MIN_UNNAMED_PIECES = 2
 #: ``.i.a6``, ``l:th6``.  The tokens of :func:`mangled_move_ratio` split at most of
 #: these signs, and the move it is left with is a good pawn move.
 _JUNK_PIECE = re.compile(
-    r"(?:[>;•]|\.i\.|[l.]:[trl]?|ttJ|tDx?|lLl)x?[a-h][1-8](?![A-Za-z0-9])")
+    r"(?:[>;•]|\.i\.|[l.]:[trl.]?|ttJ|tDx?|lLl)x?[a-h][1-8](?![A-Za-z0-9])")
 #: Over the collection, pages with as many are all of ten books that lost their pieces.
 _MIN_JUNK_PIECES = 4
+
+
+#: A material signature, ``♕+♘ v ♕``: what stands on both sides of the "v".
+_ENDING = re.compile(r"(?<!\S)(\S+)\s+v\s+(\S+)")
+#: A side whose figurines came back as junk: ``'ii'+ltJ``, ``.:.``, ``l:r.``, ``lLJ``.
+#: Words, letters ("R+P v R") and players ("Kan v Goldenov") have nothing of the sort.
+_JUNK_SIDE = re.compile(r"[.:'/|!\[£][.:'/|!\[litfrJLD+]|:1\.|[a-z][JLD](?![a-z])")
+#: Dots that are only dots: ``1...c5``, the leaders of an index.
+_DOTS = re.compile(r"\.{3,}")
+#: Over the collection (27 thousand pages), only pages that lost their pieces have two.
+_MIN_JUNK_SIDES = 2
+
+
+def junk_endings(text: str) -> int:
+    """How many sides of the endings named in ``text`` ("X v Y") are junk."""
+    return sum(
+        _JUNK_SIDE.search(_DOTS.sub("", side.lstrip("(").rstrip(",;)?"))) is not None
+        for ending in _ENDING.finditer(text) for side in ending.groups()
+    )
 
 
 def junk_pieces(text: str) -> int:
@@ -567,6 +586,7 @@ class PdfTextLayerEngine(OcrEngineBase):
         mangled_moves, moves_judged = mangled_move_ratio(text, langs)
         unnamed = unnamed_pieces(page, self._clip_rect(page, clip))
         junk = junk_pieces(text)
+        endings = junk_endings(text)
         notation_judged = moves_judged >= th.min_moves_for_notation_check
 
         signals: dict[str, float] = {
@@ -583,6 +603,7 @@ class PdfTextLayerEngine(OcrEngineBase):
             "moves_judged": float(moves_judged),
             "unnamed_pieces": float(unnamed),
             "junk_pieces": float(junk),
+            "junk_endings": float(endings),
             "modelled_script_share": latin_share,
             "lexical_terms_apply": float(lexical_terms_apply),
             "font_count": float(len(fonts)),
@@ -668,6 +689,15 @@ class PdfTextLayerEngine(OcrEngineBase):
                 f"a prosa está legível, mas {max(unnamed, junk)} lances desta página "
                 f"perderam a peça: 'Rg6' chegaria como 'g6' ou 'i>g6'. "
                 f"A notação desta página precisa de revisão ou de OCR.",
+                th.damaged_notation_confidence, signals, tuple(fonts), False,
+                notation_damaged=True)
+
+        if endings >= _MIN_JUNK_SIDES:
+            return TextLayerVerdict(
+                True,
+                f"a prosa está legível, mas {endings} nomes de finais desta página "
+                f"perderam as peças: '♕+♘ v ♕' chegaria como \"'ii'+ltJ v 'ii'\". "
+                f"Esta página precisa de revisão ou de OCR.",
                 th.damaged_notation_confidence, signals, tuple(fonts), False,
                 notation_damaged=True)
 

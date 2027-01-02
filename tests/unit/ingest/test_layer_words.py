@@ -40,8 +40,52 @@ def test_a_word_only_the_layer_has_is_taken(read, layer, expected):
     assert _mended(read, layer) == expected
 
 
+@pytest.mark.parametrize(("read", "layer", "expected"), [
+    # Letters that touch, and digits for letters.
+    ("with his r(mk.", "with his rook.", "with his rook."),
+    ("took t(m long", "took too long", "took too long"),
+    ("áe recipr∞a1 zugzwang", "the reciprocal zugzwang", "the reciprocal zugzwang"),
+    ("first of a11, f6rther", "first of all, further", "first of all, further"),
+    ("()ne special type", "One special type", "One special type"),
+])
+def test_what_the_reader_garbles_by_habit_is_known(read, layer, expected):
+    assert _mended(read, layer) == expected
+
+
 @pytest.mark.parametrize(("read", "layer"), [
-    # The reader's is a word already, whatever the layer says.
+    ("see diagram43 now", "see diagram now"),  # the number ran into the word
+    ("after f6 here", "after is here"),
+    ("the darksquared bishop", "the dark bishop"),
+    ("line B1) wins", "line Bl) wins"),
+])
+def test_a_number_or_a_square_is_not_taken_for_a_garbled_word(read, layer):
+    assert _mended(read, layer) == read
+
+
+#: A line that leaves no doubt of which reading is the better.
+_BAD, _GOOD = "the pesition with transpesing", "the position with transposing"
+
+
+@pytest.mark.parametrize(("read", "layer", "expected"), [
+    ("bot luckily", "but luckily", "but luckily"),
+    ("he Then plays", "he then plays", "he then plays"),
+    ("However' the win. even", "However, the win, even", "However, the win, even"),
+    ("a draw or else", "a draw, or else", "a draw, or else"),
+    ("that White s knight", "that White's knight", "that White's knight"),
+    # Not even so: a closed quotation, an accent, a mark nobody lost.
+    ("the 'tourney' was", "the 'tourney, was", "the 'tourney' was"),
+    ("the São Paulo", "the Sao Paulo", "the São Paulo"),
+    ("it ends. Then", "it ends Then", "it ends. Then"),
+])
+def test_the_better_reading_of_the_page_settles_the_doubts(read, layer, expected):
+    page = with_layer_words(_page(_BAD, read), _layer(_GOOD, layer), ENG)
+    assert page.lines[1].text == expected
+    worse = with_layer_words(_page(_GOOD, read), _layer(_BAD, layer), ENG)
+    assert worse.lines[1].text == read
+
+
+@pytest.mark.parametrize(("read", "layer"), [
+    # The reader's is a word already, and nothing says the layer is better.
     ("with his book but", "with his rook but"),
     # Neither is one, or the two do not look alike.
     ("the Zqvrt line", "the Zqvkt line"),

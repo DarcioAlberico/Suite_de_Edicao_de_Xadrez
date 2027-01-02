@@ -5,15 +5,17 @@ moves and is a little worse than the text layer on prose: ``disldgeßlack's rcok
 where the layer of the Nunn has ``dislodge Black's rook``.  The page is in hand
 twice, so each reading gives what it is good at.
 
-The reader's line is the base -- its columns, its moves, its punctuation -- and a
-word changes only when three things hold: the reader's is not a word, the layer's
-is one, and the two look alike.  Nothing with a digit or a figurine is touched, so no
-move can change here.
+The reader's line is the base -- its columns, its moves -- and a word changes only
+when three things hold: the reader's is not a word, the layer's is one, and the two
+look alike.  Where both are words (``bot`` and ``but``), or only the punctuation
+differs, the layer has its way on a page where more of its words are words than of
+the reader's.  Nothing that may be a move is touched, so no move can change here.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import replace
 from difflib import SequenceMatcher
@@ -29,12 +31,30 @@ __all__ = ["layer_words", "with_layer_words"]
 _MIN_ALIKE: Final = 0.6
 #: How far apart, in tokens, the two readings of a line may drift.
 _MAX_DRIFT: Final = 5
+#: The same where the layer is the better reading of the page.
+_MIN_ALIKE_TRUSTED: Final = 0.5
+#: How the trunk's reader sees letters that touch: ``r(mk`` is ``rook``, ``áe`` is ``the``.
+_TOUCHING: Final = (("(m", "oo"), ("∞", "oc"), ("á", "th"), ("à", "th"), ("1", "l"), ("0", "o"))
+#: Punctuation the reader loses or takes for another, and the signs it may be.
+_LOST_MARKS: Final = ("", ".", "'")
+_MARKS: Final = (",", ".", ";", ":")
 _SKIP_COST: Final = 0.6
 _HYPHENS: Final = "-\u00ad"
 _TOKEN: Final = re.compile(r"\S+")
 _CORE: Final = re.compile(r"[^\W\d_](?:.*[^\W\d_])?")
 #: A digit, a figurine, a check or a lost glyph: a move or part of one, never touched.
 _NOT_PROSE: Final = re.compile("[\\d+#=♔-♟\ufffd]")
+#: What only a move has.
+_MOVE_SIGN: Final = re.compile("[+#=♔-♟\ufffd]")
+#: Letters with a digit for one of them: ``f1ozen``, ``a11``.
+_GARBLED: Final = re.compile(r"[^\W\d_][^\W_(∞]*(?:[\d(∞][^\W_]*)+")
+_SQUARE: Final = re.compile(r"[a-h][1-8](?!\d)")
+_MIN_GARBLED: Final = 4
+_MIN_WORD_GARBLED: Final = 3
+#: A first letter the reader took for a sign: ``()ne``, ``±aw``, ``*inning``.
+_STRAY: Final = re.compile(r"(?:\(\)|[∞±*])$")
+#: Shorter than this, a token may be what is left of a move.
+_MIN_SOUNDED: Final = 4
 _WORD: Final = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
 
 LayerWord = tuple[float, float, float, float, str]
@@ -53,10 +73,12 @@ def with_layer_words(text: PageText, words: Sequence[LayerWord],
     """``text`` with the words the reader missed and the layer has."""
     rows = [_row_of(line, words) for line in text.lines]
     lines = list(text.lines)
+    trusted = _soundness([w[4] for w in words], langs) > _soundness(
+        [token for line in text.lines for token in line.text.split()], langs)
     for i, (line, row) in enumerate(zip(text.lines, rows, strict=True)):
         last = i + 1 == len(rows)
         tail = "" if last else _tail(text.lines[i + 1].text, rows[i + 1])
-        lines[i] = _mend(line, row, tail, langs)
+        lines[i] = _mend(line, row, tail, langs, trusted=trusted)
     return replace(text, lines=tuple(lines))
 
 
@@ -67,15 +89,38 @@ def _row_of(line: TextLine, words: Sequence[LayerWord]) -> list[str]:
     return [w[4] for w in sorted(row)]
 
 
-def _mend(line: TextLine, row: list[str], tail: str, langs: tuple[str, ...]) -> TextLine:
+def _soundness(tokens: Sequence[str], langs: tuple[str, ...]) -> float:
+    """The share of words among the tokens that are all letters.
+
+    What is left of a move where its piece was lost (``l:tb2``, ``'it>d5``) says
+    nothing of the prose, and neither do the halves of a broken word.
+    """
+    cores = [core.group() for token in tokens
+             if not _NOT_PROSE.search(token) and token[-1] not in _HYPHENS
+             and (core := _CORE.search(token)) and len(core.group()) >= _MIN_SOUNDED
+             and _WORD.fullmatch(core.group())]
+    return sum(_is_prose(core, langs) for core in cores) / len(cores) if cores else 0.0
+
+
+def _mend(line: TextLine, row: list[str], tail: str, langs: tuple[str, ...], *,
+          trusted: bool) -> TextLine:
     ours = list(_TOKEN.finditer(line.text))
     edits: list[tuple[int, int, str]] = []
     for a, b in _pairs([m.group() for m in ours], row):
         broken = tail if b[1] == len(row) else ""
-        core = _better(ours[a].group(), row[b[0]:b[1]], broken, langs)
+        read, layer = ours[a].group(), row[b[0]:b[1]]
+        start = ours[a].start()
+        core = _better(read, layer, broken, langs, trusted=trusted)
         if core is not None:
-            start = ours[a].start()
-            edits.append((start + core[0], start + core[1], core[2]))
+            end = start + core[1]
+            if core[2].endswith("'s") and a + 1 < len(ours) and ours[a + 1].group() == "s":
+                end = ours[a + 1].end()  # "Black s": the apostrophe alone was missed
+            edits.append((start + core[0], end, core[2]))
+        if trusted and len(layer) == 1 and not (core is not None and core[2][-1] in _HYPHENS):
+            after = ours[a + 1].group() if a + 1 < len(ours) else ""
+            mark = _mark(read, layer[0], after)
+            if mark is not None:
+                edits.append((start + mark[0], ours[a].end(), mark[1]))
     return _rewrite(line, edits) if edits else line
 
 
@@ -92,33 +137,72 @@ def _tail(ours: str, layer: list[str]) -> str:
     return first.group()
 
 
+def _mark(read: str, layer: str, after: str) -> tuple[int, str] | None:
+    """Where the punctuation of ``read`` starts and what the layer has there."""
+    ours, word = _CORE.search(read), _CORE.search(layer)
+    if ours is None or word is None or _MOVE_SIGN.search(read) or _NOT_PROSE.search(layer):
+        return None
+    mine, theirs = read[ours.end():], layer[word.end():]
+    if mine == theirs or mine not in _LOST_MARKS or (after and _CORE.search(after) is None
+                                                     and not _NOT_PROSE.search(after)):
+        return None
+    if mine == "'" and "'" in read[:ours.start()]:
+        return None  # it closes a quotation
+    return (ours.end(), theirs) if theirs in _MARKS else None
+
+
+def _readable(read: str) -> bool:
+    """Is ``read`` a word, maybe garbled, and surely not a move?"""
+    if not _NOT_PROSE.search(read):
+        return True
+    core = _CORE.search(read)
+    if core is None or _MOVE_SIGN.search(read) or not _GARBLED.fullmatch(read.strip("().,;:!?'")):
+        return False
+    return (_SQUARE.search(read) is None
+            or sum(c.isalpha() for c in read) >= _MIN_GARBLED)
+
+
 def _better(read: str, layer: list[str], tail: str,  # noqa: PLR0911 - one return per refusal
-            langs: tuple[str, ...]) -> tuple[int, int, str] | None:
+            langs: tuple[str, ...], *, trusted: bool) -> tuple[int, int, str] | None:
     """Where in ``read`` the layer's words go, and what they are; ``None`` keeps ``read``.
 
     ``tail`` is the rest of the word, when the line's last one is broken.
     """
     found = _CORE.search(read)
-    if found is None or _NOT_PROSE.search(read):
+    if found is None or not _readable(read):
         return None
+    if _NOT_PROSE.search(read):
+        if len(layer) > 1:
+            return None  # the digit may be a number the layer has apart
+        found = _GARBLED.search(read) or found
     joined = " ".join(layer)
     core = _CORE.search(joined)
     if core is None or _NOT_PROSE.search(joined):
         return None
     ours, word = found.group(), core.group()
+    if word in ours and (_NOT_PROSE.search(read) or len(ours) - len(word) >= _MIN_SOUNDED):
+        return None  # "diagram43", "darksquared": something else ran into the word
+    if len(word) < _MIN_WORD_GARBLED and _NOT_PROSE.search(read):
+        return None
     if joined[-1] in _HYPHENS and tail:
         whole = word + tail
         if (read[-1] in _HYPHENS and _plain(ours) == _plain(word)) or not (
                 _is_prose(whole, langs) and _alike(ours + tail, whole) >= _MIN_ALIKE):
             return None
         return found.start(), len(read), word + "-"
-    if _plain(ours) == _plain(word) or _is_prose(ours, langs) or not _is_prose(word, langs):
+    if (_plain(ours) == _plain(word) or not _is_prose(word, langs)
+            or (read[-1] in _HYPHENS and joined[-1] not in _HYPHENS)):
+        return None  # the rest of a broken word is on the next line
+    stray = _STRAY.search(read[:found.start()])
+    if stray is None and _is_prose(ours, langs) and not (
+            trusted and len(layer) == 1 and joined[-1] not in _HYPHENS
+            and _bare(ours) != _bare(word)):
         return None
-    if _alike(ours, word) < _MIN_ALIKE or len(ours) == 1:
+    if _alike(ours, word) < (_MIN_ALIKE_TRUSTED if trusted else _MIN_ALIKE) or len(ours) == 1:
         return None
     if len(layer) > 1 and abs(len(ours) - len("".join(word.split()))) > 1:
         return None  # words run together keep every letter: one of them is missing here
-    return found.start(), found.end(), word
+    return stray.start() if stray else found.start(), found.end(), word
 
 
 def _plain(text: str) -> str:
@@ -133,7 +217,16 @@ def _is_prose(text: str, langs: tuple[str, ...]) -> bool:
 
 @lru_cache(maxsize=65536)
 def _alike(a: str, b: str) -> float:
-    return SequenceMatcher(None, a.casefold(), b.casefold(), autojunk=False).ratio()
+    a, b = a.casefold(), b.casefold()
+    told = a
+    for seen, meant in _TOUCHING:
+        told = told.replace(seen, meant)
+    return max(SequenceMatcher(None, x, b, autojunk=False).ratio() for x in {a, told})
+
+
+def _bare(text: str) -> str:
+    """``text`` without its accents, which a layer in the wrong language drops."""
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
 
 
 def _pairs(ours: list[str], row: list[str]) -> list[tuple[int, tuple[int, int]]]:

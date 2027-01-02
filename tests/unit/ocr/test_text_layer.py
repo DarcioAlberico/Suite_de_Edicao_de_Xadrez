@@ -26,6 +26,7 @@ from caissa.ocr.engines.pdf_text_layer import (
     PdfTextLayerEngine,
     TextLayerThresholds,
     inspect_fonts,
+    junk_endings,
     junk_pieces,
     parse_tounicode,
     unnamed_pieces,
@@ -206,6 +207,34 @@ def test_a_piece_the_file_cannot_name_is_counted(text, pieces):
 )
 def test_junk_in_the_place_of_a_piece_is_counted(text, pieces):
     assert junk_pieces(text) == pieces
+
+
+@pytest.mark.parametrize(
+    ("text", "sides"),
+    [
+        ("winning 'ii'+ltJ v 'ii' positions", 2),  # ♕+♘ v ♕ (Nunn)
+        ("a difficult 'ii' v .:. win; (l:.+.i. v\nl:.)", 4),
+        ("material balance of .1:1.+.i v .1:1.", 2),
+        ("2.t v lLJ is a draw", 2),
+        # Words, letters, figurines, players, scores and abbreviations.
+        ("Rook v Knight, R+P v R. \u2655+\u2658 v \u2655; McShane v Short", 0),
+        ("Kan v Goldenov 1-0 (30) v. good; U.S. v U.S.S.R., 1.e4 v 1...c5", 0),
+    ],
+)
+def test_junk_in_the_name_of_an_ending_is_counted(text, sides):
+    assert junk_endings(text) == sides
+
+
+@requires_font
+@pytest.mark.parametrize(("sides", "damaged"), [(1, False), (2, True)])
+def test_a_layer_with_junk_for_the_names_of_endings_is_damaged(monkeypatch, sides, damaged):
+    """A page of prose has no moves to judge, and its pieces are lost all the same."""
+    monkeypatch.setattr(pdf_text_layer, "junk_endings", lambda _text: sides)
+    doc = build_pdf()
+    verdict = PdfTextLayerEngine().assess(doc[0], lang="eng")
+    assert verdict.accepted
+    assert verdict.notation_damaged is damaged
+    doc.close()
 
 
 @requires_font

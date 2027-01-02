@@ -132,6 +132,69 @@ class _Candidate:
     board_rgb: object = None
 
 
+def _reading(placement: str, confidence: float = 1.0, rotation: int = 0) -> SimpleNamespace:
+    return SimpleNamespace(rotation=rotation, prediction=SimpleNamespace(fen_board=placement,
+                                                      min_confidence=confidence))
+
+
+_KINGS, _OTHER_KINGS = "4k3/8/8/8/8/8/8/4K3", "4k3/8/8/8/8/8/8/3K4"
+_NO_BLACK_KING = "8/8/8/8/8/8/8/4K3"
+#: A board with the line of its number in the picture: too high by 10 points.
+_HIGH = (50.0, 50.0, 180.0, 190.0)
+
+
+def _reread(monkeypatch, first: str, by_box: dict, *, box=_HIGH, scan: bool = True,
+            rotation: int = 0):
+    monkeypatch.setattr(finders, "_is_scan", lambda _page: scan)
+    monkeypatch.setattr(finders, "_render_rgb", lambda _page, dpi: dpi)
+    monkeypatch.setattr(finders, "_board_pixels", lambda _rgb, crop, dpi: (crop, dpi))
+    candidates, oriented = finders._with_kings(
+        object(), [_Candidate(box, "old")], [_reading(first, rotation=rotation)], 150, 150,
+        lambda boards: [by_box.get(b, _reading(_NO_BLACK_KING)) for b in boards])
+    return candidates[0].bbox_pdf, oriented[0].prediction.fen_board
+
+
+def test_a_board_without_a_king_is_read_again_from_a_square_crop(monkeypatch):
+    square = (50.0, 50.0, 180.0, 180.0)
+    assert _reread(monkeypatch, _NO_BLACK_KING,
+                   {(square, 150): _reading(_KINGS)}) == (square, _KINGS)
+
+
+def test_the_surer_reading_wins_and_between_equals_the_likelier_crop(monkeypatch):
+    top, bottom = (50.0, 50.0, 180.0, 180.0), (50.0, 60.0, 180.0, 190.0)
+    assert _reread(monkeypatch, _NO_BLACK_KING,
+                   {(top, 150): _reading(_KINGS, 0.6),
+                    (bottom, 150): _reading(_OTHER_KINGS, 0.9)}) == (bottom, _OTHER_KINGS)
+    assert _reread(monkeypatch, _NO_BLACK_KING,
+                   {(top, 150): _reading(_KINGS, 0.9991),
+                    (bottom, 150): _reading(_OTHER_KINGS, 0.9999)}) == (top, _KINGS)
+
+
+def test_a_guess_is_taken_only_for_a_board_read_upside_down(monkeypatch):
+    guess = {(_HIGH, 150): _reading(_KINGS, 0.0)}
+    assert _reread(monkeypatch, _NO_BLACK_KING, guess) == (_HIGH, _NO_BLACK_KING)
+    assert _reread(monkeypatch, _NO_BLACK_KING, guess, rotation=180) == (_HIGH, _KINGS)
+    turned = {(_HIGH, 150): _reading(_KINGS, 0.9, rotation=180)}
+    assert _reread(monkeypatch, _NO_BLACK_KING, turned) == (_HIGH, _NO_BLACK_KING)
+
+
+def test_a_board_cut_short_of_a_file_is_widened(monkeypatch):
+    cut, whole = (45.0, 205.0, 163.0, 338.0), (45.0, 205.0, 178.0, 338.0)
+    assert _reread(monkeypatch, _NO_BLACK_KING, {(whole, 150): _reading(_KINGS)},
+                   box=cut) == (whole, _KINGS)
+
+
+def test_a_board_printed_without_a_king_stays_as_read(monkeypatch):
+    assert _reread(monkeypatch, _NO_BLACK_KING, {}) == (_HIGH, _NO_BLACK_KING)
+
+
+def test_neither_a_whole_board_nor_a_digital_page_is_read_again(monkeypatch):
+    every = {(box, dpi): _reading(_OTHER_KINGS) for box in finders._crops(_HIGH)
+             for dpi in (150, finders.RESCUE_DPI)}
+    assert _reread(monkeypatch, _KINGS, every) == (_HIGH, _KINGS)
+    assert _reread(monkeypatch, _NO_BLACK_KING, every, scan=False) == (_HIGH, _NO_BLACK_KING)
+
+
 @pytest.mark.parametrize(("first", "again", "expected"), [
     # A board only the second look saw.
     ([(50, 50, 180, 180)], [(50, 50, 180, 180), (210, 300, 340, 430)],
