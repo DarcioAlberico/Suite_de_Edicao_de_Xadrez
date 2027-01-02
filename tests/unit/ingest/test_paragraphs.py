@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from caissa.ingest.pdf.document import OutlineEntry, open_pdf
@@ -178,7 +180,8 @@ def test_justified_column_reads_its_right_margin(pdf_file):
 # --------------------------------------------------------------------------- #
 
 
-def _kinds_page(*lines: tuple[str, RegionKind, float]) -> PageRows:
+def _kinds_page(*lines: tuple[str, RegionKind, float], last_size: float = 9.0,
+                last_indent: float = 0.0) -> PageRows:
     """One justified column, 200 points wide: text, kind and right edge of each row."""
     rows = [
         Row(box=(50.0, 100.0 + 12 * i, right, 110.0 + 12 * i),
@@ -187,6 +190,8 @@ def _kinds_page(*lines: tuple[str, RegionKind, float]) -> PageRows:
             blocks=frozenset({i}), size=9.0, column=0, kind=kind, page_index=0)
         for i, (text, kind, right) in enumerate(lines)
     ]
+    last = rows[-1]
+    rows[-1] = replace(last, size=last_size, box=(50.0 + last_indent, *last.box[1:]))
     layout = PageLayout(
         page_box=BBox(0.0, 0.0, 300.0, 400.0), lines=(), kinds=(), regions=(), columns=(),
         order=(), body_font_size=9.0,
@@ -222,6 +227,32 @@ def test_a_sentence_is_not_cut_where_the_kind_of_the_row_changes(lines):
 ])
 def test_a_caption_or_a_heading_still_stands_by_itself(lines):
     assert [b.text for b in _blocks([_kinds_page(*lines)])] == [text for text, *_ in lines]
+
+
+@pytest.mark.parametrize(("lines", "last_size"), [
+    # No letter of "case:" is tall: the line is low, and its type is the same.
+    ([("Here is one", _TEXT, 250.0), ("case:", _CAPTION, 70.0)], 4.9),
+    # The size an OCR sees varies within one paragraph (Nunn, p. 6).
+    ([("In a position which is", _TEXT, 250.0), ("winning for White", _HEADING, 250.0)], 10.9),
+    ([("♔b5, followed by", _TEXT, 250.0), ("♔a6, and White wins.", _CAPTION, 130.0)], 9.0),
+    ([("The longest win of all", _TEXT, 250.0), ("(38 moves).", _CAPTION, 90.0)], 9.0),
+    # The first line stops short: the next word did not fit.
+    ([("Ends with a", _TEXT, 235.0), ("counterattack.", _CAPTION, 120.0)], 9.0),
+])
+def test_the_rest_of_a_sentence_joins_it_however_it_was_measured(lines, last_size):
+    blocks = _blocks([_kinds_page(*lines, last_size=last_size)])
+    assert [b.text for b in blocks] == [" ".join(text for text, *_ in lines)]
+
+
+@pytest.mark.parametrize(("lines", "last_size", "last_indent"), [
+    ([("A note follows this", _TEXT, 250.0), ("like the others", _CAPTION, 130.0)], 7.0, 0.0),
+    ([("The line above is full", _TEXT, 250.0), ("(38): White wins", _CAPTION, 130.0)], 9.0, 0.0),
+    ([("The line above is full", _TEXT, 250.0), ("♔c3 v ♔e5", _CAPTION, 150.0)], 9.0, 60.0),
+    ([("zz14: W♔e5 v B♔g5", _TEXT, 250.0), ("zz15: W♔f5 v B♔h5", _CAPTION, 250.0)], 9.0, 0.0),
+])
+def test_what_is_not_the_rest_of_the_sentence_stays_apart(lines, last_size, last_indent):
+    page = _kinds_page(*lines, last_size=last_size, last_indent=last_indent)
+    assert [b.text for b in _blocks([page])] == [text for text, *_ in lines]
 
 
 def test_a_paragraph_continues_across_the_page_break(pdf_file):

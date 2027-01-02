@@ -104,6 +104,15 @@ _MOVE_TAIL: Final = re.compile(r"(?:^|\s)[KQRBN♔-♟]$")
 #: A line cut in the middle of the moves, and the move number that may follow it.
 _LINE_TAIL: Final = re.compile(r"(?:[a-h][1-8][+#!?]*|[♔-♟])$")
 _LINE_HEAD: Final = re.compile(r"(?!1\D)\d{1,3}\s?(?:\.|[♔-♟a-h])")
+#: How a line goes on in the middle of the moves: a piece, or a parenthesis that
+#: is not the number of a diagram, ``(38): White to play``.
+_MOVES_ON: Final = re.compile(r"[♔-♟]|\((?!\d+[a-z]?\))")
+#: The size of two lines of one paragraph, as an OCR sees it, up to this ratio.
+_SIZE_JITTER: Final = 1.25
+#: A character that fills the height of its line; a ``t`` falls short of it.
+_TALL: Final = re.compile(r"[^acegmnopqrstuvwxyz\s.,:;-]")
+#: One position of a list of them: ``zz14: W♔e5``.
+_POSITION_HEAD: Final = re.compile(r"\S{1,6}\s*W♔")
 _MOVE_HEAD: Final = re.compile(r"^(?:[a-h][1-8x]|x[a-h])")
 #: A move with its number: ``12.Nf3``, ``12...Nf3``, ``12…♘f3``, ``21 ♖f1-d1``
 #: (a tabular move line, number and move in separate cells), ``21 f1-d1``,
@@ -1128,6 +1137,27 @@ def _continues(prev: BlockDraft, row: Row, body_size: float, config: ParagraphCo
     return first.islower() or first.isdigit() or first in ",;)(" or "♔" <= first <= "♟"
 
 
+def _same_type(prev: Row, row: Row) -> bool:
+    """Is the type of the two rows the same, as far as a reading can tell?
+
+    The size of an OCR'd line is a guess from its letters, and two lines of one
+    paragraph may differ by a fifth; a real head is set apart by more.  A line
+    with no tall letter in it (``move.``, ``case:``) is as low as its letters, and
+    says nothing of its type.
+    """
+    if row.size < prev.size and not _TALL.search(row.text):
+        return True
+    small, large = sorted((prev.size, row.size))
+    guessed = RegionKind.HEADING in (prev.kind, row.kind) and prev.kind is not row.kind
+    return large - small <= _HALF_POINT or (guessed and large <= small * _SIZE_JITTER)
+
+
+def _wrapped(prev: Row, row: Row, page: PageRows) -> bool:
+    """Did ``prev`` stop short only because the next word did not fit?"""
+    limit = page.measures.get(prev.column)
+    return limit is not None and prev.box[2] + _first_word_width(row) > limit
+
+
 def _runs_on(prev: Row, row: Row, page: PageRows, config: ParagraphConfig) -> bool:
     """Is ``row`` the rest of a sentence that ``prev`` leaves in the air?
 
@@ -1135,17 +1165,22 @@ def _runs_on(prev: Row, row: Row, page: PageRows, config: ParagraphConfig) -> bo
     paragraph, short and right above a board, passes for its caption (Nunn:
     "The following position makes use / of some of the earlier analysis.").
     The sentence is better evidence: a full line that closes nothing, and a
-    line in the same type that opens in lower case right under it.
+    line in the same type that opens in lower case right under it, or with a
+    piece or a parenthesis that no indent sets apart.
     """
     tail, head = prev.text.rstrip(), row.text.lstrip()
+    left = page.column_lefts.get(row.column, row.box[0])
     return (
-        {prev.kind, row.kind} <= _TEXT_KINDS
+        {prev.kind, row.kind} <= _TEXT_KINDS | {RegionKind.FOOTNOTE}
         and (prev.page_index, prev.column) == (row.page_index, row.column)
         and bool(tail) and tail[-1] not in SENTENCE_END
-        and head[:1].islower()
-        and abs(prev.size - row.size) <= _HALF_POINT
+        and _POSITION_HEAD.match(head) is None
+        and (head[:1].islower()
+             or (_MOVES_ON.match(head) is not None
+                 and row.box[0] <= left + config.indent_pt))
+        and _same_type(prev, row)
         and row.box[1] - prev.box[3] <= page.mean_row_height * config.paragraph_gap
-        and not _row_is_short(prev, page, config)
+        and (not _row_is_short(prev, page, config) or _wrapped(prev, row, page))
     )
 
 
