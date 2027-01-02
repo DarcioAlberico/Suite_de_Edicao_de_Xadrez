@@ -194,3 +194,20 @@ def test_a_line_of_moves_has_the_size_of_the_body():
 
 def test_a_title_keeps_its_size():
     assert _sizes([("Play without a plan", 12.0)], _BODY)[0] == 12.0
+
+
+@pytest.mark.parametrize(("tall", "expected"), [
+    ((40, 128, 184, 146), (128.0, 138.0)),  # its tail reached into the next line
+    ((40, 117, 184, 136), (126.0, 136.0)),  # a letter of the line above came along
+    ((200, 128, 340, 146), (128.0, 146.0)),  # no line beside it
+    ((40, 126, 184, 141), (126.0, 141.0)),  # set tight, a few points shared
+])
+def test_a_line_that_took_a_piece_of_its_neighbour_is_cut_back(tall, expected):
+    """Nunn, *Pawnless Endings* p. 54: two lines came out as one row, shuffled."""
+    rows = [(40, y, 184, y + 10) for y in (60, 71, 82, 93, 104, 116, 138)]
+    linhas = tuple(_linha("a line of text", tuple(map(float, box))) for box in (*rows, tall))
+    pagina = SimpleNamespace(unidade="pt", cabecalho=None, rodape=None, colunas=(
+        SimpleNamespace(blocos=(SimpleNamespace(linhas=linhas),)),))
+    line = page_text_from_pagina(pagina, _frame()).lines[-1]
+    assert (line.box[1], line.box[3]) == expected
+    assert all((s.box[1], s.box[3]) == expected for s in line.spans)

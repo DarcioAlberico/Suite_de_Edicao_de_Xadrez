@@ -113,6 +113,7 @@ from caissa.ingest.pdf.geometry import PageFrame, RectT
 from caissa.ingest.pdf.layer_words import layer_words, with_layer_words
 from caissa.ingest.pdf.paragraphs import (
     BlockDraft,
+    HyphenatedWords,
     PageRows,
     ParagraphBuilder,
     ParagraphConfig,
@@ -675,6 +676,7 @@ class PdfImporter:
         #: The language the verdicts and the OCR use: the option, or what the
         #: survey (or the first OCR page) detected.
         self._lang: str = self.options.lang
+        self._hyphenated = HyphenatedWords()
         self._language_samples: list[str] = []
         self._movetext_samples: list[str] = []
         self._pending_ocr: tuple[int, dict[str, Any]] | None = None
@@ -847,6 +849,7 @@ class PdfImporter:
             ]
             self._furniture.observe(lines, page_box, index)
             for line in lines:
+                self._hyphenated.observe(line.text)
                 size = round(line.font_size, 1)
                 if size > 0:
                     self._size_weights[size] += max(1, line.char_count)
@@ -897,7 +900,8 @@ class PdfImporter:
 
     def _build(self, indices: Sequence[int]) -> list[_Entry]:
         entries: list[_Entry] = []
-        builder = ParagraphBuilder(self.options.paragraphs, self.report.body_size)
+        builder = ParagraphBuilder(self.options.paragraphs, self.report.body_size,
+                                   self._hyphenated)
         total = len(indices)
         finder = self._finder()
         for n, index in enumerate(indices):

@@ -69,6 +69,8 @@ _SMALL = 0.7
 _LARGE = 1.25
 #: Lines without a figurine that settle the body by themselves.
 _MIN_PLAIN_LINES = 5
+#: A box this many times as tall as the page's lines holds more than its own line.
+_TALL = 1.5
 #: Points two line boxes share before they are running into each other.
 _TOUCH = 0.5
 
@@ -183,7 +185,7 @@ def page_text_from_pagina(pagina: Any, frame: PageFrame, *, dpi: float = DEFAULT
     # One column is no layout to hand over: the importer's own detector is
     # right about a single column, and a hint of one would only silence it.
     hint = tuple(columns) if len(columns) > 1 else ()
-    return PageText(frame=frame, lines=_level_sizes(lines), source=engine, columns=hint)
+    return PageText(frame=frame, lines=_trim_tall(_level_sizes(lines)), source=engine, columns=hint)
 
 
 def _level_sizes(lines: Sequence[TextLine]) -> tuple[TextLine, ...]:
@@ -208,6 +210,35 @@ def _level_sizes(lines: Sequence[TextLine]) -> tuple[TextLine, ...]:
         if same or (line.size > body and (line.block_index in prose or _is_crowded(line, lines)))
         else line
         for line, same in zip(lines, near, strict=True))
+
+
+def _trim_tall(lines: Sequence[TextLine]) -> tuple[TextLine, ...]:
+    """The lines with no box that reaches into the line above or below.
+
+    A tail that touches the next line (the ``y`` of ``typical``) takes a piece of
+    it along, and the box comes out two lines tall.  Its foot is then that of the
+    next line, and the two go to the page as one row, shuffled.
+    """
+    if not lines:
+        return ()
+    body = median(line.box[3] - line.box[1] for line in lines)
+    return tuple(_trimmed(line, lines, body) for line in lines)
+
+
+def _trimmed(line: TextLine, lines: Sequence[TextLine], body: float) -> TextLine:
+    x0, y0, x1, y1 = line.box
+    if y1 - y0 < body * _TALL:
+        return line
+    beside = [other.box for other in lines
+              if other is not line and min(x1, other.box[2]) > max(x0, other.box[0])]
+    top = max((b[3] for b in beside if y0 < b[3] < y1 - body / 2 and b[1] < y0), default=y0)
+    foot = min((b[1] for b in beside if y0 + body / 2 < b[1] < y1 and b[3] > y1 - body / 2),
+               default=y1)
+    # Two lines set tight share a few points; a shared half line is a piece of one.
+    if max(top - y0, y1 - foot) < body / 2 or foot - top < body / 2:
+        return line
+    return replace(line, box=(x0, top, x1, foot), spans=tuple(
+        replace(span, box=(span.box[0], top, span.box[2], foot)) for span in line.spans))
 
 
 def _is_crowded(line: TextLine, lines: Sequence[TextLine]) -> bool:
