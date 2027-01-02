@@ -467,6 +467,19 @@ _SUFFIXES = ("es", "s", "en", "er", "em", "n", "e", "a", "o", "os", "as", "ão",
              "mente", "ing", "ed", "ly", "ая", "ые", "ой", "ом", "ов", "ах", "ами")
 
 
+#: British endings with the American ones of the packaged dictionary, for a whole
+#: word: ``analysed``, ``manoeuvring``, ``favourable``, ``realises``.
+_BRITISH = ((re.compile(r"oeuv"), "euv"), (re.compile(r"vre(?=s?$)"), "ver"),
+            (re.compile(r"vr(?=ed$|ing$)"), "ver"), (re.compile(r"(?<=[^aeiou])our"), "or"),
+            (re.compile(r"(?<=[iy])s(?=(?:e[srd]?|ing|ations?)$)"), "z"))
+
+
+def _american(word: str) -> str:
+    for british, american in _BRITISH:
+        word = british.sub(american, word)
+    return word
+
+
 def _known(token: str, words: frozenset[str], langs: tuple[str, ...] = ()) -> bool:
     """Is ``token`` a word — directly, by a per-book list, by a packaged
     Hunspell dictionary (inflections through its own affix rules), by
@@ -479,6 +492,10 @@ def _known(token: str, words: frozenset[str], langs: tuple[str, ...] = ()) -> bo
     lowered = token.casefold()
     for dictionary in _dictionaries_for(langs):
         if dictionary.is_word(lowered) or dictionary.is_word(folded):
+            return True
+    if not langs or "eng" in langs:
+        american = _american(folded)
+        if american != folded and _known(american, words, ("eng",)):
             return True
     historical = folded
     for old, new in _HISTORICAL:

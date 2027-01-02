@@ -680,6 +680,8 @@ class PdfImporter:
         self._pending_ocr: tuple[int, dict[str, Any]] | None = None
         #: Abstained OCR regions of the page being built, as figure entries.
         self._abstained_figures: list[_FigureEntry] = []
+        #: Boards met in the middle of a sentence, to follow its paragraph.
+        self._held: list[_Entry] = []
         #: The page's diagrams, for a service built after they were found.
         self._page_context: Any = None
         self._decisions_applied = 0
@@ -908,9 +910,7 @@ class PdfImporter:
                 # document ends on a whole block, then hand the entries over.
                 # Passo B9: a cancellation that reached inside the page's OCR
                 # arrives here as ``OcrCanceled`` and is the same event.
-                tail = builder.flush()
-                if tail is not None:
-                    entries.append(tail)
+                entries.extend(self._close(builder))
                 self._partial_entries = entries
                 if isinstance(exc, OcrCanceled):
                     raise ImportCanceled(
@@ -923,9 +923,7 @@ class PdfImporter:
             entries.extend(page_entries)
             # Passo 17: every page, not every tenth -- the rail follows the import.
             self._progress(total + n + 1, 2 * total)
-        tail = builder.flush()
-        if tail is not None:
-            entries.append(tail)
+        entries.extend(self._close(builder))
         self._progress(2 * total, 2 * total)
         return entries
 
@@ -982,9 +980,7 @@ class PdfImporter:
 
         entries: list[_Entry] = []
         if source == "blank":
-            done = builder.break_flow()
-            if done is not None:
-                entries.append(done)
+            entries.extend(self._close(builder))
             whole = self.options.paragraphs.full_page_share * frame.area
             entries.extend(f for f in abstained if f.image.area < whole)
             return report, entries
@@ -999,9 +995,7 @@ class PdfImporter:
                 ),
                 None,
             )
-            done = builder.break_flow()
-            if done is not None:
-                entries.append(done)
+            entries.extend(self._close(builder))
             if self.options.keep_scanned_pages:
                 entries.append(_ScanEntry(page_index=index, reason=reason, image=full))
             else:
@@ -1467,17 +1461,28 @@ class PdfImporter:
                 items.sort(key=lambda e: _band_of(_entry_box(e), breaks))
         return slots
 
-    @staticmethod
+    def _close(self, builder: ParagraphBuilder) -> list[_Entry]:
+        """The open paragraph, and the boards that were waiting for its end."""
+        done = builder.break_flow()
+        out: list[_Entry] = [] if done is None else [done]
+        out.extend(self._held)
+        self._held.clear()
+        return out
+
     def _feed(
-        builder: ParagraphBuilder, rows: PageRows, slots: Mapping[int, list[_Entry]]
+        self, builder: ParagraphBuilder, rows: PageRows, slots: Mapping[int, list[_Entry]]
     ) -> list[_Entry]:
-        """Interleave rows and slotted entries, closing paragraphs at each entry."""
+        """Interleave rows and slotted entries, closing paragraphs at each entry.
+
+        An entry that lands inside a sentence waits for the end of the paragraph.
+        """
         out: list[_Entry] = []
 
         def emit(items: Sequence[_Entry]) -> None:
-            done = builder.break_flow()
-            if done is not None:
-                out.append(done)
+            if builder.interrupt():
+                self._held.extend(items)
+                return
+            out.extend(self._close(builder))
             out.extend(items)
 
         if -1 in slots:
@@ -1497,7 +1502,11 @@ class PdfImporter:
                 column_lefts=rows.column_lefts,
                 column_rights=rows.column_rights,
             )
+            before = builder.open_block
             out.extend(builder.feed(single))
+            if builder.open_block is not before:
+                out.extend(self._held)
+                self._held.clear()
             if r in slots:
                 emit(slots[r])
         return out

@@ -34,7 +34,9 @@ _MAX_DRIFT: Final = 5
 #: The same where the layer is the better reading of the page.
 _MIN_ALIKE_TRUSTED: Final = 0.5
 #: How the trunk's reader sees letters that touch: ``r(mk`` is ``rook``, ``áe`` is ``the``.
-_TOUCHING: Final = (("(m", "oo"), ("∞", "oc"), ("á", "th"), ("à", "th"), ("1", "l"), ("0", "o"))
+_TOUCHING: Final = (
+    ("()", "o"), ("(m", "oo"), ("∞", "oc"), ("á", "th"), ("à", "th"), ("1", "l"), ("0", "o"),
+)
 #: Punctuation the reader loses or takes for another, and the signs it may be.
 _LOST_MARKS: Final = ("", ".", "'")
 _MARKS: Final = (",", ".", ";", ":")
@@ -55,7 +57,13 @@ _MIN_WORD_GARBLED: Final = 3
 _STRAY: Final = re.compile(r"(?:\(\)|[∞±*])$")
 #: Shorter than this, a token may be what is left of a move.
 _MIN_SOUNDED: Final = 4
+#: The word in a token: an opening sign and what closes are not part of it.
+_BODY: Final = re.compile(r"""["'‘“(\[]?(?!\))(.+?)[.,;:!?)\]'"’”]*$""")
+#: English words no chess book has, which are ``rn`` read as one letter.
+_RN_READ_AS_M: Final = {"comer": "corner", "comers": "corners", "tum": "turn", "tums": "turns"}
 _WORD: Final = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
+
+_VOWEL: Final = re.compile("(?i)[aeiouyà-ÿаеёиоуыэюя].|.[aeiouyà-ÿаеёиоуыэюя]")
 
 LayerWord = tuple[float, float, float, float, str]
 
@@ -78,8 +86,10 @@ def with_layer_words(text: PageText, words: Sequence[LayerWord],
     for i, (line, row) in enumerate(zip(text.lines, rows, strict=True)):
         last = i + 1 == len(rows)
         tail = "" if last else _tail(text.lines[i + 1].text, rows[i + 1])
-        lines[i] = _mend(line, row, tail, langs, trusted=trusted)
-    return replace(text, lines=tuple(lines))
+        head = rows[i - 1][-1] if i and rows[i - 1] else ""
+        head = head[:-1] if head[-1:] and head[-1:] in _HYPHENS else ""
+        lines[i] = _mend(line, row, (head, tail), langs, trusted=trusted)
+    return replace(text, lines=tuple(_part_rn(line, langs) for line in lines))
 
 
 def _row_of(line: TextLine, words: Sequence[LayerWord]) -> list[str]:
@@ -102,25 +112,27 @@ def _soundness(tokens: Sequence[str], langs: tuple[str, ...]) -> float:
     return sum(_is_prose(core, langs) for core in cores) / len(cores) if cores else 0.0
 
 
-def _mend(line: TextLine, row: list[str], tail: str, langs: tuple[str, ...], *,
+def _mend(line: TextLine, row: list[str], ends: tuple[str, str], langs: tuple[str, ...], *,
           trusted: bool) -> TextLine:
+    """``ends``: what the words broken at either end of the line have beyond it."""
     ours = list(_TOKEN.finditer(line.text))
     edits: list[tuple[int, int, str]] = []
-    for a, b in _pairs([m.group() for m in ours], row):
-        broken = tail if b[1] == len(row) else ""
+    tokens = [m.group() for m in ours]
+    for a, b in _pairs(tokens, row):
         read, layer = ours[a].group(), row[b[0]:b[1]]
         start = ours[a].start()
-        core = _better(read, layer, broken, langs, trusted=trusted)
+        core = (_better(read, layer, ends[1] * (b[1] == len(row)), langs, trusted=trusted)
+                or _in_its_place(tokens, a, row, b, ends[0], langs, trusted=trusted))
         if core is not None:
             end = start + core[1]
-            if core[2].endswith("'s") and a + 1 < len(ours) and ours[a + 1].group() == "s":
+            if core[2].endswith("'s") and tokens[a + 1:a + 2] == ["s"]:
                 end = ours[a + 1].end()  # "Black s": the apostrophe alone was missed
             edits.append((start + core[0], end, core[2]))
-        if trusted and len(layer) == 1 and not (core is not None and core[2][-1] in _HYPHENS):
-            after = ours[a + 1].group() if a + 1 < len(ours) else ""
-            mark = _mark(read, layer[0], after)
-            if mark is not None:
-                edits.append((start + mark[0], ours[a].end(), mark[1]))
+        whole = core is None or core[2][-1] not in _HYPHENS
+        mark = (_mark(read, layer[0], "".join(tokens[a + 1:a + 2]))
+                if trusted and len(layer) == 1 and whole else None)
+        if mark is not None:
+            edits.append((start + mark[0], ours[a].end(), mark[1]))
     return _rewrite(line, edits) if edits else line
 
 
@@ -131,10 +143,82 @@ def _tail(ours: str, layer: list[str]) -> str:
     another word, and there is nothing to mend.
     """
     first = _WORD.match(layer[0]) if layer else None
-    mine = _WORD.match(ours)
-    if first is None or mine is None or _alike(mine.group(), first.group()) < _MIN_ALIKE:
+    if first is None or not ours.strip():
+        return ""
+    mine = (_WORD.match(ours), _CORE.search(ours.split()[0]))
+    if max((_alike(m.group(), first.group()) for m in mine if m), default=0.0) < _MIN_ALIKE:
         return ""
     return first.group()
+
+
+def _in_its_place(ours: list[str], a: int, row: list[str], at: tuple[int, int], head: str,
+                  langs: tuple[str, ...], *, trusted: bool) -> tuple[int, int, str] | None:
+    """What ``ours[a]`` is by what stands around it, where its looks did not tell."""
+    b = at[0]
+    if at[1] - b > 1:
+        return None
+    core = _rest_of_word(head, ours[a], row[b], langs) if a == b == 0 else None
+    if core is None and trusted and _anchored(ours, a, row, b):
+        core = _between_equals(ours[a], row[b], langs)
+    return core
+
+
+def _rest_of_word(head: str, read: str, layer: str,
+                  langs: tuple[str, ...]) -> tuple[int, int, str] | None:
+    """The end of a word broken on the line above: ``cipr∞al`` after ``re-``."""
+    ours, rest = _CORE.search(read), _WORD.match(layer)
+    if (not head or ours is None or rest is None or _MOVE_SIGN.search(read)
+            or _NOT_PROSE.search(layer) or rest.group() in ours.group()
+            or not _is_prose(head.lstrip("(\"'‘“") + rest.group(), langs)
+            or _alike(_body(read)[2], rest.group()) < _MIN_ALIKE):
+        return None
+    return *_body(read)[:2], rest.group()
+
+
+def _body(read: str) -> tuple[int, int, str]:
+    found = _BODY.match(read)
+    return (*found.span(1), found[1]) if found else (0, len(read), read)
+
+
+def _anchored(ours: list[str], a: int, row: list[str], b: int) -> bool:
+    """Do the two readings agree on what is at either side of this token?"""
+    def same(i: int, j: int) -> bool:
+        if not (0 <= i < len(ours) and 0 <= j < len(row)):
+            return (i < 0 and j < 0) or (i == len(ours) and j == len(row))
+        return ours[i].strip("().,;:!?'") == row[j].strip("().,;:!?'") != ""
+
+    return len(ours) > 1 and same(a - 1, b - 1) and same(a + 1, b + 1)
+
+
+def _between_equals(read: str, layer: str,
+                    langs: tuple[str, ...]) -> tuple[int, int, str] | None:
+    """The layer's word where all around it is the same, alike or not: ``fle`` for ``the``."""
+    ours, word = _CORE.search(read), _CORE.search(layer)
+    if (ours is None or word is None or _NOT_PROSE.search(read) or _NOT_PROSE.search(layer)
+            or read[-1] in _HYPHENS or layer[-1] in _HYPHENS
+            or not _VOWEL.search(word.group())
+            or (word.group() in ours.group()
+                and len(ours.group()) - len(word.group()) >= _MIN_SOUNDED)
+            or _is_prose(ours.group(), langs)
+            or not _is_prose(word.group(), langs)):
+        return None
+    return *_body(read)[:2], word.group()
+
+
+def _part_rn(line: TextLine, langs: tuple[str, ...]) -> TextLine:
+    """``rn`` where both readings saw an ``m``: ``altemative``, and ``comer`` in English."""
+    edits = []
+    for found in _WORD.finditer(line.text):
+        word = found.group()
+        twin = _RN_READ_AS_M.get(word.lower()) if langs == ("eng",) else None
+        if twin is not None:
+            twin = word[0] + twin[1:]
+        elif len(word) > _MIN_SOUNDED and "m" in word and not _is_prose(word, langs):
+            twins = [word[:m.start()] + "rn" + word[m.end():] for m in re.finditer("m", word)]
+            twin = next((w for w in twins if _is_prose(w, langs)), None)
+        if twin is not None:
+            edits.append((*found.span(), twin))
+    return _rewrite(line, edits) if edits else line
 
 
 def _mark(read: str, layer: str, after: str) -> tuple[int, str] | None:
@@ -186,8 +270,9 @@ def _better(read: str, layer: list[str], tail: str,  # noqa: PLR0911 - one retur
         return None
     if joined[-1] in _HYPHENS and tail:
         whole = word + tail
-        if (read[-1] in _HYPHENS and _plain(ours) == _plain(word)) or not (
-                _is_prose(whole, langs) and _alike(ours + tail, whole) >= _MIN_ALIKE):
+        cut = ours == word and read[-1] == "." and tail[0].islower()  # a hyphen read as a stop
+        if not cut and ((read[-1] in _HYPHENS and _plain(ours) == _plain(word)) or not (
+                _is_prose(whole, langs) and _alike(ours + tail, whole) >= _MIN_ALIKE)):
             return None
         return found.start(), len(read), word + "-"
     if (_plain(ours) == _plain(word) or not _is_prose(word, langs)

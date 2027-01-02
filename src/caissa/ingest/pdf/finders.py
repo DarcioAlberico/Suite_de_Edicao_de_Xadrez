@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any, Final
@@ -382,7 +383,8 @@ def _with_kings(page: Any, candidates: list[Any], oriented: Sequence[Any], rgb: 
     From other crops and at both resolutions.  A reading is taken only if it finds the
     two kings, the right way up, and is no guess -- though any is better than a first
     one upside down, which is what junk looks like.  A diagram printed without a king
-    (Nunn, the zones where Black draws) has none to find, and stays as it was read.
+    (Nunn, the zones where Black draws) has none to find: there the other readings
+    count only when most of them are one and the same, and add to the first.
     """
     out, readings = list(candidates), list(oriented)
     missing = [i for i, o in enumerate(readings) if not _both_kings(o.prediction.fen_board)]
@@ -392,16 +394,35 @@ def _with_kings(page: Any, candidates: list[Any], oriented: Sequence[Any], rgb: 
     for i in missing:
         boxes = _crops(tuple(out[i].bbox_pdf))
         tries = [(box, _board_pixels(pixels, box, at)) for pixels, at in renders for box in boxes]
+        again = list(read([board for _, board in tries]))
         # Between crops read as surely as each other, the likeliest: the first.
         found = [(round(float(o.prediction.min_confidence), 2), -k, o)
-                 for k, o in enumerate(read([board for _, board in tries]))
+                 for k, o in enumerate(again)
                  if _both_kings(o.prediction.fen_board) and o.rotation == 0
                  and (o.prediction.min_confidence >= _MIN_KINGS_CONFIDENCE
                       or readings[i].rotation != 0)]
+        if not found:
+            k = _agreed(readings[i], again)
+            found = [] if k is None else [(1.0, -k, again[k])]
         if found:
             _, k, readings[i] = max(found, key=lambda f: f[:2])
             out[i] = replace(out[i], bbox_pdf=tries[-k][0], board_rgb=tries[-k][1])
     return out, readings
+
+
+def _agreed(first: Any, again: Sequence[Any]) -> int | None:
+    """Which reading most of the others repeat, if it has all of ``first`` and more."""
+    boards = [o.prediction.fen_board if o.rotation == 0 else "" for o in again]
+    fen, votes = Counter(boards).most_common(1)[0]
+    before, after = _squares(first.prediction.fen_board), _squares(fen)
+    if (not fen or first.rotation != 0 or votes * 2 <= len(boards) or before == after
+            or any(a not in (".", b) for a, b in zip(before, after, strict=True))):
+        return None
+    return boards.index(fen)
+
+
+def _squares(fen: str) -> str:
+    return "".join("." * int(c) if c.isdigit() else c for c in fen)
 
 
 def _skew(box: tuple[float, float, float, float]) -> float:

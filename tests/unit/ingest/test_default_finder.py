@@ -188,6 +188,16 @@ def test_a_board_printed_without_a_king_stays_as_read(monkeypatch):
     assert _reread(monkeypatch, _NO_BLACK_KING, {}) == (_HIGH, _NO_BLACK_KING)
 
 
+def test_what_most_readings_add_to_a_kingless_board_is_taken(monkeypatch):
+    first, whole = "8/8/2K5/8/8/8/8/8", "8/b7/2K5/1P6/N7/8/8/8"
+    boxes = [(box, 150) for box in finders._crops(_HIGH)]
+    most = {b: _reading(whole) for b in boxes[:3]}
+    assert _reread(monkeypatch, first, most)[1] == whole
+    assert _reread(monkeypatch, first, {b: _reading(whole) for b in boxes[:2]})[1] == first
+    moved = {b: _reading("8/b7/3K4/1P6/N7/8/8/8") for b in boxes}
+    assert _reread(monkeypatch, first, moved)[1] == first  # it takes the king from c6
+
+
 def test_neither_a_whole_board_nor_a_digital_page_is_read_again(monkeypatch):
     every = {(box, dpi): _reading(_OTHER_KINGS) for box in finders._crops(_HIGH)
              for dpi in (150, finders.RESCUE_DPI)}
