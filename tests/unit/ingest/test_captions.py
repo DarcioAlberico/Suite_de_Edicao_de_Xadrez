@@ -240,6 +240,29 @@ def test_the_commentary_under_a_caption_stays_in_the_text():
     assert _captions([_BOARD], rows) == ["Averbakh, 1955"]
 
 
+_PROSE_BELOW = [("leads to a draw, as the king is", (50.0, 359.0, 180.0, 369.0)),
+                ("too far from the pawn.", (50.0, 371.0, 150.0, 381.0))]
+
+
+def test_a_credit_glued_to_the_paragraph_below_is_part_of_the_caption():
+    """The page reader joins "Budapest 1993" to the text under it (Nunn)."""
+    players = [("Purtov-Mikhalevski", (70.0, 335.0, 160.0, 344.0))]
+    place = [("Budapest 1993", (85.0, 347.0, 145.0, 356.0)), *_PROSE_BELOW]
+    assert _captions([_BOARD], players, place) == ["Purtov-Mikhalevski\nBudapest 1993"]
+    assert _captions([_BOARD], place) == ["Budapest 1993"]
+
+
+@pytest.mark.parametrize("first", [
+    ("193", (105.0, 347.0, 125.0, 356.0)),  # the next board's number
+    ("so that White", (50.0, 347.0, 110.0, 356.0)),  # not centred: prose
+    ("(Stellung nach", (85.0, 347.0, 145.0, 356.0)),  # goes on below
+    ("The whole combi-", (85.0, 347.0, 145.0, 356.0)),  # so does this
+    ("after 5.Nf3 d6", (85.0, 347.0, 145.0, 356.0)),
+])
+def test_what_is_not_a_credit_stays_with_its_paragraph(first):
+    assert _captions([_BOARD], [first, *_PROSE_BELOW]) == [""]
+
+
 def test_a_board_left_without_caption_takes_the_one_on_the_other_side():
     """One "White to play and win" under three boards serves only one (Kasparian)."""
     boards = [(x, 200.0, x + 100.0, 300.0) for x in (50.0, 200.0, 350.0)]

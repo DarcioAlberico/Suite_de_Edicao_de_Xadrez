@@ -7,6 +7,7 @@ import pytest
 from caissa.ingest.pdf.document import OutlineEntry, open_pdf
 from caissa.ingest.pdf.paragraphs import (
     BlockDraft,
+    PageRows,
     ParagraphBuilder,
     ParagraphConfig,
     Row,
@@ -23,7 +24,8 @@ from caissa.ingest.pdf.paragraphs import (
     tag_captions,
 )
 from caissa.ingest.pdf.textlayer import TextLine, TextSpan, extract_page_text
-from caissa.ocr.types import RegionKind
+from caissa.ocr.layout import PageLayout
+from caissa.ocr.types import BBox, RegionKind
 
 from .conftest import LOREM, PageSpec, lines_of, requires_pymupdf
 
@@ -174,6 +176,52 @@ def test_justified_column_reads_its_right_margin(pdf_file):
 # --------------------------------------------------------------------------- #
 # Across pages
 # --------------------------------------------------------------------------- #
+
+
+def _kinds_page(*lines: tuple[str, RegionKind, float]) -> PageRows:
+    """One justified column, 200 points wide: text, kind and right edge of each row."""
+    rows = [
+        Row(box=(50.0, 100.0 + 12 * i, right, 110.0 + 12 * i),
+            spans=(TextSpan(text=text, box=(50.0, 100.0 + 12 * i, right, 110.0 + 12 * i),
+                            size=9.0),),
+            blocks=frozenset({i}), size=9.0, column=0, kind=kind, page_index=0)
+        for i, (text, kind, right) in enumerate(lines)
+    ]
+    layout = PageLayout(
+        page_box=BBox(0.0, 0.0, 300.0, 400.0), lines=(), kinds=(), regions=(), columns=(),
+        order=(), body_font_size=9.0,
+    )
+    return PageRows(
+        page_index=0, rows=rows, layout=layout, figures=[], full_page_images=[],
+        diagrams=(), mean_row_height=10.0, body_size=9.0, measures={0: 246.0},
+        column_lefts={0: 50.0}, column_rights={0: 250.0},
+    )
+
+
+_TEXT, _CAPTION, _HEADING = RegionKind.PARAGRAPH, RegionKind.CAPTION, RegionKind.HEADING
+
+
+@pytest.mark.parametrize("lines", [
+    # The last line of a paragraph, right above a board (Nunn).
+    [("The following position makes", _TEXT, 250.0), ("use of it.", _CAPTION, 120.0)],
+    [("A line taken for a caption", _CAPTION, 250.0), ("goes on below.", _TEXT, 130.0)],
+    [("A line taken for a head", _HEADING, 250.0), ("goes on below.", _TEXT, 130.0)],
+    [("It runs over the last", _TEXT, 250.0), ("two lines of a column", _CAPTION, 250.0),
+     ("above a board.", _CAPTION, 120.0)],
+])
+def test_a_sentence_is_not_cut_where_the_kind_of_the_row_changes(lines):
+    blocks = _blocks([_kinds_page(*lines)])
+    assert [b.text for b in blocks] == [" ".join(text for text, *_ in lines)]
+    assert blocks[0].kind is RegionKind.PARAGRAPH
+
+
+@pytest.mark.parametrize("lines", [
+    [("The sentence ends here.", _TEXT, 250.0), ("after 12 moves", _CAPTION, 120.0)],
+    [("The line above is full", _TEXT, 250.0), ("Position after White", _CAPTION, 140.0)],
+    [("A short head", _HEADING, 110.0), ("and its text below.", _TEXT, 150.0)],
+])
+def test_a_caption_or_a_heading_still_stands_by_itself(lines):
+    assert [b.text for b in _blocks([_kinds_page(*lines)])] == [text for text, *_ in lines]
 
 
 def test_a_paragraph_continues_across_the_page_break(pdf_file):
