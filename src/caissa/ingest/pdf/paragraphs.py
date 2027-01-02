@@ -144,6 +144,10 @@ _RUN_ON_GAP: Final = 0.2
 _ITEM_NUMBER: Final = re.compile(r"(\d{1,4})\.?")
 #: The same with the item after it: the answer sheet of the Schiller has none.
 _ITEM_HEAD: Final = re.compile(r"\s*(\d{1,4})\.?\s+\S")
+#: The kinds a line of running text is mistaken for, and its own.
+_TEXT_KINDS: Final = frozenset(
+    {RegionKind.PARAGRAPH, RegionKind.CAPTION, RegionKind.HEADING}
+)
 #: Fewer numbers than this under each other are not a column of them.
 _MIN_ITEMS: Final = 3
 
@@ -1121,6 +1125,27 @@ def _continues(prev: BlockDraft, row: Row, body_size: float, config: ParagraphCo
     return first.islower() or first.isdigit() or first in ",;)" or "♔" <= first <= "♟"
 
 
+def _runs_on(prev: Row, row: Row, page: PageRows, config: ParagraphConfig) -> bool:
+    """Is ``row`` the rest of a sentence that ``prev`` leaves in the air?
+
+    The kind of a row is a guess from its geometry, and the last line of a
+    paragraph, short and right above a board, passes for its caption (Nunn:
+    "The following position makes use / of some of the earlier analysis.").
+    The sentence is better evidence: a full line that closes nothing, and a
+    line in the same type that opens in lower case right under it.
+    """
+    tail, head = prev.text.rstrip(), row.text.lstrip()
+    return (
+        {prev.kind, row.kind} <= _TEXT_KINDS
+        and (prev.page_index, prev.column) == (row.page_index, row.column)
+        and bool(tail) and tail[-1] not in SENTENCE_END
+        and head[:1].islower()
+        and abs(prev.size - row.size) <= _HALF_POINT
+        and row.box[1] - prev.box[3] <= page.mean_row_height * config.paragraph_gap
+        and not _row_is_short(prev, page, config)
+    )
+
+
 class ParagraphBuilder:
     """Feeds rows page by page and closes paragraphs by the rules above.
 
@@ -1170,9 +1195,17 @@ class ParagraphBuilder:
                 or (row.page_index, row.column) != (block.last_page, block.column)
                 or row.box[0] <= self._left + self.config.indent_pt
             )
+        if block is None:
+            return True
+        prev = self._prev_row
+        if prev and _runs_on(prev, row, page, self.config):
+            if row.kind is not block.kind:
+                block.kind = RegionKind.PARAGRAPH
+            return False
+        # Against the row above, not the block, whose kind a run-on may have
+        # settled: the second of two such rows still belongs to the first.
         if (
-            block is None
-            or row.kind is not block.kind
+            row.kind is not (prev.kind if prev else block.kind)
             or _starts_paragraph(row, self._prev_row, page, self._left, self.config)
         ):
             return True
@@ -1180,6 +1213,10 @@ class ParagraphBuilder:
             return not (
                 self.config.join_pages and _continues(block, row, page.body_size, self.config)
             )
+        return self._set_apart(row, page)
+
+    def _set_apart(self, row: Row, page: PageRows) -> bool:
+        """Does the page separate ``row`` from the row above, by space or by block?"""
         gap = row.box[1] - self._prev_bottom if self._prev_bottom is not None else 0.0
         if gap > page.mean_row_height * self.config.paragraph_gap:
             return True
