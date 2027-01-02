@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any, Final
 
@@ -347,6 +347,63 @@ def _with_rescued(candidates: list[Any], again: Sequence[Any], rgb: np.ndarray,
     return out
 
 
+#: Below this a reading with both kings is a guess at a board that reads badly (an
+#: old woodcut, in an unknown style), and the first one is no worse.
+_MIN_KINGS_CONFIDENCE: Final = 0.1
+
+
+def _both_kings(placement: str) -> bool:
+    return placement.count("K") == 1 and placement.count("k") == 1
+
+
+def _crops(box: tuple[float, float, float, float]) -> list[tuple[float, float, float, float]]:
+    """``box``, and the squares it may stand for when it is not one.
+
+    The picture the scan keeps of a board may be short of a file, or carry the line
+    of the diagram's number: the long side is cut and the short one stretched, from
+    either end.
+    """
+    x0, y0, x1, y1 = box
+    wide, high = x1 - x0, y1 - y0
+    if _skew(box) < _SQUARE:
+        return [box]
+    if wide < high:
+        return [box, (x0, y0, x1, y0 + wide), (x0, y1 - wide, x1, y1),
+                (x0, y0, x0 + high, y1), (x1 - high, y0, x1, y1)]
+    return [box, (x0, y0, x0 + high, y1), (x1 - high, y0, x1, y1),
+            (x0, y0, x1, y0 + wide), (x0, y1 - wide, x1, y1)]
+
+
+def _with_kings(page: Any, candidates: list[Any], oriented: Sequence[Any], rgb: np.ndarray,
+                dpi: int, read: Callable[[list[np.ndarray]], Sequence[Any]],
+                ) -> tuple[list[Any], list[Any]]:
+    """The boards of a scanned page read without a king of each side, read again.
+
+    From other crops and at both resolutions.  A reading is taken only if it finds the
+    two kings, the right way up, and is no guess -- though any is better than a first
+    one upside down, which is what junk looks like.  A diagram printed without a king
+    (Nunn, the zones where Black draws) has none to find, and stays as it was read.
+    """
+    out, readings = list(candidates), list(oriented)
+    missing = [i for i, o in enumerate(readings) if not _both_kings(o.prediction.fen_board)]
+    if not missing or not _is_scan(page):
+        return out, readings
+    renders = ((rgb, dpi), (_render_rgb(page, RESCUE_DPI), RESCUE_DPI))
+    for i in missing:
+        boxes = _crops(tuple(out[i].bbox_pdf))
+        tries = [(box, _board_pixels(pixels, box, at)) for pixels, at in renders for box in boxes]
+        # Between crops read as surely as each other, the likeliest: the first.
+        found = [(round(float(o.prediction.min_confidence), 2), -k, o)
+                 for k, o in enumerate(read([board for _, board in tries]))
+                 if _both_kings(o.prediction.fen_board) and o.rotation == 0
+                 and (o.prediction.min_confidence >= _MIN_KINGS_CONFIDENCE
+                      or readings[i].rotation != 0)]
+        if found:
+            _, k, readings[i] = max(found, key=lambda f: f[:2])
+            out[i] = replace(out[i], bbox_pdf=tries[-k][0], board_rgb=tries[-k][1])
+    return out, readings
+
+
 def _skew(box: tuple[float, float, float, float]) -> float:
     """How far from square a box is."""
     return abs((box[2] - box[0]) / max(1e-6, box[3] - box[1]) - 1.0)
@@ -426,6 +483,9 @@ def raster_diagram_finder(
 
             try:
                 oriented = predict_boards_batched([c.board_rgb for c in candidates], model)
+                candidates, oriented = _with_kings(
+                    page, candidates, oriented, rgb, dpi,
+                    lambda boards: predict_boards_batched(boards, model))
             except Exception as exc:  # noqa: BLE001 - keep the boxes even if the read failed
                 LOGGER.warning("Classificação falhou na página %d: %s", frame.index, exc)
                 oriented = ()
