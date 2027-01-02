@@ -9,6 +9,7 @@ import pytest
 from caissa.ingest.pdf.document import OutlineEntry, open_pdf
 from caissa.ingest.pdf.paragraphs import (
     BlockDraft,
+    HyphenatedWords,
     PageRows,
     ParagraphBuilder,
     ParagraphConfig,
@@ -91,6 +92,23 @@ def test_append_row_undoes_hyphenation_and_joins_moves():
     spans = [span("fim da linha")]
     _append_row(spans, [span("continua")])
     assert "".join(s.text for s in spans) == "fim da linha continua"
+
+
+@pytest.mark.parametrize(("tail", "head", "expected"), [
+    ("with the c-", "pawn.", "with the c-pawn."),
+    ("an over-", "the-board player", "an over-the-board player"),
+    ("He underes-", "timated it", "He underestimated it"),
+    ("the king-", "side pawns", "the kingside pawns"),  # printed both ways, mostly whole
+    ("the long\N{SOFT HYPHEN}", "term plan", "the long-term plan"),
+])
+def test_a_hyphen_the_book_prints_elsewhere_stays_at_the_end_of_a_line(tail, head, expected):
+    seen = HyphenatedWords()
+    for line in ("The c-pawn falls.", "Over-the-board play", "a long-term aim, the king-side",
+                 "a kingside attack on the kingside"):
+        seen.observe(line)
+    spans = [TextSpan(text=tail, box=(0, 0, 1, 1))]
+    _append_row(spans, [TextSpan(text=head, box=(0, 0, 1, 1))], seen)
+    assert "".join(s.text for s in spans) == expected
 
 
 # --------------------------------------------------------------------------- #

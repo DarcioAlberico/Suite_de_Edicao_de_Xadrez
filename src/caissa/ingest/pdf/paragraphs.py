@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import re
 import statistics
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
@@ -77,6 +78,7 @@ from caissa.ocr.types import BBox, RegionKind
 
 __all__ = [
     "BlockDraft",
+    "HyphenatedWords",
     "PageRows",
     "ParagraphBuilder",
     "ParagraphConfig",
@@ -130,6 +132,10 @@ _CAPTION_RE: Final = re.compile(
     re.IGNORECASE,
 )
 _HYPHENS: Final = ("-", "‐", "­")
+#: A run of letters; two of them about a hyphen inside a line; the last of a line.
+_WORD: Final = re.compile(r"[^\W\d_]+")
+_HYPHENATED: Final = re.compile(r"(?<![^\W\d_])([^\W\d_]+)-(?=([^\W\d_]+))")
+_LAST_WORD: Final = re.compile(r"([^\W\d_]+)\W$")
 _MIN_MOVES_TEXT: Final = 4
 _SHORT_MOVE_TEXT: Final = 40
 #: Share of the non-space characters that must sit inside move matches for a
@@ -964,6 +970,31 @@ class BlockDraft:
         return not self.text.strip() and not self.inline_images
 
 
+class HyphenatedWords:
+    """The words a book prints with a hyphen, seen where no line ends in them.
+
+    ``c-`` at the end of a line may be half of ``cpawn`` or of ``c-pawn``, and no
+    dictionary tells in every language.  The other lines of the book do.
+    """
+
+    def __init__(self) -> None:
+        self._whole: Counter[str] = Counter()
+        self._hyphenated: Counter[str] = Counter()
+
+    def observe(self, line: str) -> None:
+        text = line.lower()
+        self._whole.update(_WORD.findall(text))
+        self._hyphenated.update(f"{a}-{b}" for a, b in _HYPHENATED.findall(text))
+
+    def keeps(self, tail: str, head: str) -> bool:
+        """Is the hyphen that ends ``tail`` one of the word's own?"""
+        last, first = _LAST_WORD.search(tail.lower()), _WORD.match(head.lower())
+        if last is None or first is None:
+            return False
+        a, b = last.group(1), first.group()
+        return self._hyphenated[f"{a}-{b}"] > self._whole[a + b]
+
+
 def _hyphen_wrap(tail: str, head: str) -> bool:
     """True when a line break falls inside a hyphenated word."""
     tail = tail.rstrip()
@@ -997,7 +1028,8 @@ def _merge_runs(spans: Iterable[TextSpan]) -> list[TextSpan]:
     return out
 
 
-def _append_row(spans: list[TextSpan], row_spans: Sequence[TextSpan]) -> None:
+def _append_row(spans: list[TextSpan], row_spans: Sequence[TextSpan],
+                hyphenated: HyphenatedWords | None = None) -> None:
     """Append a wrapped row to a paragraph, undoing hyphenation."""
     if not row_spans:
         return
@@ -1011,7 +1043,8 @@ def _append_row(spans: list[TextSpan], row_spans: Sequence[TextSpan]) -> None:
         return
     tail = prev.text.rstrip()
     if _hyphen_wrap(tail, head):
-        spans[-1] = replace(prev, text=tail[:-1])
+        own = hyphenated is not None and hyphenated.keeps(tail, head)
+        spans[-1] = replace(prev, text=tail[:-1] + "-" * own)
     elif _split_move(tail, head):
         spans[-1] = replace(prev, text=tail)
     elif tail:
@@ -1191,9 +1224,11 @@ class ParagraphBuilder:
     12 is what page 13's first row may continue.
     """
 
-    def __init__(self, config: ParagraphConfig | None = None, body_size: float = 0.0) -> None:
+    def __init__(self, config: ParagraphConfig | None = None, body_size: float = 0.0,
+                 hyphenated: HyphenatedWords | None = None) -> None:
         self.config = config or ParagraphConfig()
         self.body_size = body_size
+        self.hyphenated = hyphenated
         self._open: BlockDraft | None = None
         self._left = 0.0
         self._prev_row: Row | None = None
@@ -1343,7 +1378,7 @@ class ParagraphBuilder:
                 self._left = row.box[0]
             else:
                 block = self._open
-                _append_row(block.spans, row.spans)
+                _append_row(block.spans, row.spans, self.hyphenated)
                 block.size = max(block.size, row.size)
                 block.rows += 1
                 block.last_page = row.page_index
